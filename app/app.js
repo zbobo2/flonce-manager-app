@@ -1,0 +1,278 @@
+/* Flonce Manager app — interface only. Data comes live from the Manager Apps Script (URL + personal key typed in
+ * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
+(function () {
+  'use strict';
+  var VERSION = '1.0.0';
+  var F = window.Fmt, esc = F.esc;
+  var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin' };
+  var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '' };
+  var cfg = load(LS.cfg) || { url: '', key: '', demo: false };
+  var snap = load(LS.snap);
+
+  function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  function save(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+  function $(id) { return document.getElementById(id); }
+  function toast(msg) { var t = $('toast'); t.textContent = msg; t.className = 'show'; clearTimeout(toast.t); toast.t = setTimeout(function () { t.className = ''; }, 2600); }
+  async function sha(s) {
+    var b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('fm:' + s));
+    return Array.from(new Uint8Array(b)).map(function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  /* ───────── API ───────── */
+  async function api(body) {
+    if (cfg.demo) {
+      var r = await fetch('demo.json', { cache: 'no-store' });
+      var d = await r.json();
+      d.at = new Date().toISOString();
+      return body.action === 'ping' ? { ok: true, user: 'Démo' } : { ok: true, user: 'Démo', data: d };
+    }
+    if (!cfg.url || !cfg.key) throw new Error('Réglages: collez l\'URL et votre clé.');
+    body.key = cfg.key;
+    var res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' });
+    var j = await res.json();
+    if (!j.ok) throw new Error(j.error === 'cle invalide' ? 'Clé refusée (révoquée ou mal copiée).' : (j.error || 'Erreur'));
+    return j;
+  }
+  async function refresh(fresh) {
+    if (state.loading) return;
+    state.loading = true; state.error = ''; renderTop();
+    try {
+      var j = await api({ action: 'snapshot', fresh: !!fresh });
+      snap = j.data; state.user = j.user; save(LS.snap, snap);
+    } catch (e) {
+      state.error = navigator.onLine === false ? 'Hors ligne — dernières données affichées.' : (e.message || String(e));
+    }
+    state.loading = false; render();
+  }
+
+  /* ───────── shell ───────── */
+  var TABS = [['home', '🏠', 'Aujourd\'hui'], ['money', '💰', 'Argent'], ['stock', '📦', 'Stock'], ['delivery', '🚚', 'Livraison'], ['settings', '⚙️', 'Réglages']];
+  function renderTop() {
+    var st = state.loading ? '<span class="spin">↻</span>' : state.error ? '<span class="bad">⚠</span>' : snap ? '✔ ' + esc(F.when(snap.at)) : '';
+    $('top').innerHTML = '<div class="brand">Flonce <small>Manager</small></div><div class="st">' + st + '</div>' +
+      '<button class="icon" id="btnRefresh" title="Actualiser" aria-label="Actualiser">↻</button>';
+    $('btnRefresh').onclick = function () { refresh(true); };
+  }
+  function renderNav() {
+    $('nav').innerHTML = TABS.map(function (t) {
+      return '<button data-tab="' + t[0] + '" class="' + (state.tab === t[0] ? 'on' : '') + '"><span>' + t[1] + '</span>' + t[2] + '</button>';
+    }).join('');
+    $('nav').querySelectorAll('button').forEach(function (b) { b.onclick = function () { state.tab = b.dataset.tab; render(); window.scrollTo(0, 0); }; });
+  }
+  function render() {
+    renderTop(); renderNav();
+    var h = '';
+    if (state.error) h += '<div class="banner">' + esc(state.error) + '</div>';
+    if (state.tab === 'settings') h += settingsHtml();
+    else if (!snap) h += '<div class="empty">' + (cfg.url || cfg.demo ? (state.loading ? 'Chargement…' : 'Pas encore de données. Touchez ↻.') : 'Bienvenue 👋<br>Allez dans ⚙️ Réglages pour coller l\'URL et votre clé.') + '</div>';
+    else h += ({ home: homeHtml, money: moneyHtml, stock: stockHtml, delivery: deliveryHtml }[state.tab])();
+    $('main').innerHTML = h;
+    bind();
+  }
+
+  /* ───────── helpers ───────── */
+  function card(label, value, sub, cls) {
+    return '<div class="card ' + (cls || '') + '"><div class="lbl">' + label + '</div><div class="val">' + value + '</div>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div>';
+  }
+  function chips(list) {
+    if (!list || !list.length) return '<p class="muted">—</p>';
+    return '<div class="chips">' + list.map(function (x) { return '<span class="chip">' + esc(x.label) + ' <b>' + x.count + '</b></span>'; }).join('') + '</div>';
+  }
+  function bars(list) {
+    if (!list || !list.length) return '<p class="muted">—</p>';
+    var max = Math.max.apply(null, list.map(function (x) { return x.count; }));
+    return '<div class="bars">' + list.map(function (x) {
+      return '<div class="bar"><span class="bl">' + esc(x.label) + '</span><span class="bt"><i style="width:' + Math.max(4, Math.round(x.count / max * 100)) + '%"></i></span><b>' + x.count + '</b></div>';
+    }).join('') + '</div>';
+  }
+  function parcels(list, more) {
+    if (!list || !list.length) return '<p class="muted">Aucun ✔</p>';
+    return '<div class="list">' + list.map(function (p) {
+      return '<div class="row"><div><b>' + esc(p.code || '—') + '</b> · ' + esc(p.product) + (p.size ? ' ' + esc(p.size) : '') + (p.color ? ' ' + esc(p.color) : '') +
+        '<div class="muted">' + esc(p.city) + ' · ' + esc(p.statut) + '</div></div><div class="days ' + (p.days > 7 ? 'bad' : '') + '">' + (p.days === null ? '' : p.days + ' j') + '</div></div>';
+    }).join('') + (more > list.length ? '<p class="muted center">+ ' + (more - list.length) + ' autres dans la feuille</p>' : '') + '</div>';
+  }
+  function section(title, body, extra) { return '<section><h2>' + title + (extra || '') + '</h2>' + body + '</section>'; }
+
+  /* ───────── 🏠 Aujourd'hui ───────── */
+  var KPI_MAIN = [
+    ['orders', 'Commandes', 'int', true], ['confRate', 'Taux confirmation', 'pct', true], ['delivered', 'Livrées', 'int', true],
+    ['delRate', 'Taux livraison', 'pct', true], ['revenue', 'CA livré', 'mad', true], ['net', 'Bénéfice net', 'mad', true],
+    ['ads', 'Pub (FB Ads)', 'mad', null], ['cpd', 'Pub / livrée', 'mad', false], ['roas', 'ROAS', 'x', true], ['retRate', 'Taux retour', 'pct', false]
+  ];
+  var KPI_MORE = [
+    ['gross', 'Bénéfice brut', 'mad', true], ['cogs', 'Coût marchandise', 'mad', null], ['ship', 'Livraison (estim.)', 'mad', null],
+    ['other', 'Autres dépenses', 'mad', null], ['aov', 'Panier moyen', 'mad', true], ['margin', 'Marge nette', 'pct', true],
+    ['failed', 'Retours / refus', 'int', false], ['collected', 'COD encaissé', 'mad', true]
+  ];
+  function kpiCards(defs, k) {
+    return '<div class="grid">' + defs.map(function (d) {
+      var dl = F.delta(d[2], k.cur[d[0]], k.prev[d[0]], d[3]);
+      return card(d[1], F.value(d[2], k.cur[d[0]]), dl.text ? '<span class="' + dl.cls + '">' + dl.text + '</span> vs avant' : '', d[0] === 'net' ? (k.cur.net < 0 ? 'neg' : 'pos') : '');
+    }).join('') + '</div>';
+  }
+  function homeHtml() {
+    var t = snap.today, d = snap.delivery, s = snap.stock, k = snap.kpis[state.period];
+    var alerts = [];
+    if (d.horsZoneCount) alerts.push(['bad', '🔴 ' + d.horsZoneCount + ' Hors-zone — appeler LIVCASH', 'delivery']);
+    if (d.stuckCount) alerts.push(['warn', '🟠 ' + d.stuckCount + ' colis bloqués > ' + d.lateDays + ' j', 'delivery']);
+    var att = (t.reconf || []).filter(function (x) { return /attente stock/i.test(x.label); })[0];
+    if (att) alerts.push(['warn', '📦 ' + att.count + ' en Attente stock (Reconfirmation)', 'stock']);
+    var short = s.variants.filter(function (v) { return v.w > v.a; }).length;
+    if (short) alerts.push(['bad', '📦 ' + short + ' variantes: commandes > stock', 'stock']);
+    if (k && k.cur.noCost) alerts.push(['info', 'ℹ️ ' + k.cur.noCost + ' livrées sans coût (Product Costs)', '']);
+    var h = '';
+    if (alerts.length) h += '<div class="alerts">' + alerts.map(function (a) { return '<button class="alert ' + a[0] + '" data-go="' + a[2] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>';
+    h += section('Aujourd\'hui', '<div class="grid">' +
+      card('Nouvelles', F.int(t.newOrders)) + card('Confirmées', F.int(t.confirmedToday)) +
+      card('À expédier', F.int(t.toShip), 'confirmées, pas envoyées') + card('Envoyées', F.int(t.sentToday)) +
+      card('Livrées', F.int(t.deliveredToday)) + card('CA livré', F.money(t.revenueToday)) + '</div>' +
+      '<h3>Confirmation des commandes du jour</h3>' + chips(t.confToday) +
+      (t.reconf ? '<h3>Reconfirmation</h3>' + chips(t.reconf) : ''));
+    var seg = '<div class="seg">' + [['today', 'Jour'], ['week', '7 jours'], ['month', 'Mois']].map(function (p) {
+      return '<button data-period="' + p[0] + '" class="' + (state.period === p[0] ? 'on' : '') + '">' + p[1] + '</button>';
+    }).join('') + '</div>';
+    h += section('Chiffres', seg + '<p class="muted small">' + F.day(k.from) + ' → ' + F.day(k.to) + ' · commandes par date de commande, livraisons et retours par date du statut</p>' + kpiCards(KPI_MAIN, k) +
+      '<details><summary>Détails du bénéfice</summary>' + kpiCards(KPI_MORE, k) + '</details>');
+    return h;
+  }
+
+  /* ───────── 💰 Argent ───────── */
+  function moneyHtml() {
+    var m = snap.money, sn = m.snap || {};
+    var h = section('Comptes', '<div class="total">' + F.money(m.total) + '</div>' + '<div class="list">' + m.accounts.map(function (a) {
+      return '<div class="row"><div>' + esc(a.name) + '</div><b class="' + (a.balance < 0 ? 'bad' : '') + '">' + F.money(a.balance) + '</b></div>';
+    }).join('') + '</div>');
+    h += section('À recevoir / à payer', '<div class="grid">' +
+      card('COD chez LIVCASH', F.money(sn.codLiv), 'livré, pas encore facturé') +
+      card('Payé par LIVCASH', F.money(sn.invRecv), 'pas encore ✔ reçu') +
+      card('Dette fournisseurs', F.money(sn.supDebt)) + card('Stock (au coût)', F.money(sn.stockVal)) + '</div>' +
+      (m.suppliers.length ? '<h3>Par fournisseur</h3><div class="list">' + m.suppliers.map(function (s) {
+        return '<div class="row"><div>' + esc(s.name) + '</div><b>' + F.money(s.owed) + '</b></div>';
+      }).join('') + '</div>' : ''));
+    h += section('Dernières opérations', m.last.length ? '<div class="list">' + m.last.map(function (x) {
+      var sign = x.type === 'Income' ? '+' : x.type === 'Expense' ? '−' : '⇄';
+      return '<div class="row"><div>' + esc(x.category) + '<div class="muted">' + F.day(x.date) + ' · ' + esc(x.account) + (x.to ? ' → ' + esc(x.to) : '') + (x.note ? ' · ' + esc(x.note) : '') + '</div></div>' +
+        '<b class="' + (x.type === 'Income' ? 'good' : x.type === 'Expense' ? 'bad' : '') + '">' + sign + ' ' + F.money(x.amount) + '</b></div>';
+    }).join('') + '</div>' : '<p class="muted">—</p>');
+    return h;
+  }
+
+  /* ───────── 📦 Stock ───────── */
+  function stockHtml() {
+    var s = snap.stock, h = '';
+    h += '<div class="grid">' + card('Pièces dispo', F.int(s.totals.units)) + card('Variantes à 0', F.int(s.totals.zero), 'sur ' + s.totals.variants) + '</div>';
+    h += '<div class="search"><input id="q" type="search" placeholder="🔍 Chercher un produit, une couleur…" value="' + esc(state.q) + '"></div>';
+    if (state.product) {
+      var vs = s.variants.filter(function (v) { return v.p === state.product; }), g = F.grid(vs);
+      h += section(esc(state.product), '<div class="tablewrap"><table class="sgrid"><tr><th></th>' + g.sizes.map(function (z) { return '<th>' + esc(z || '—') + '</th>'; }).join('') + '</tr>' +
+        g.colors.map(function (c) {
+          return '<tr><th>' + esc(c || '—') + '</th>' + g.sizes.map(function (z) {
+            var v = g.cell(z, c);
+            if (!v) return '<td class="na">·</td>';
+            return '<td class="' + (v.a <= 0 ? 'zero' : v.a <= 2 ? 'low' : '') + '">' + v.a + (v.w ? '<small>⏳' + v.w + '</small>' : '') + '</td>';
+          }).join('') + '</tr>';
+        }).join('') + '</table></div><p class="muted small">⏳ = commandes confirmées qui attendent cette variante</p>',
+        ' <button class="link" id="backList">✕</button>');
+    } else if (state.q) {
+      var prods = {};
+      s.variants.forEach(function (v) { if (F.matches(v.p + ' ' + v.s + ' ' + v.c, state.q)) { prods[v.p] = prods[v.p] || { a: 0, n: 0 }; prods[v.p].a += Math.max(v.a, 0); prods[v.p].n++; } });
+      var names = Object.keys(prods).sort();
+      h += section('Résultats', names.length ? '<div class="list">' + names.map(function (p) {
+        return '<button class="row" data-prod="' + esc(p) + '"><div>' + esc(p) + '<div class="muted">' + prods[p].n + ' variantes</div></div><b>' + prods[p].a + '</b></button>';
+      }).join('') + '</div>' : '<p class="muted">Aucun produit.</p>');
+    } else {
+      h += section('À réapprovisionner (' + s.restockCount + ')', s.restock.length ? '<div class="list">' + s.restock.map(function (v) {
+        return '<button class="row" data-prod="' + esc(v.p) + '"><div>' + esc(v.p) + ' <span class="muted">' + esc(v.s) + ' · ' + esc(v.c) + '</span>' +
+          (v.w ? '<div class="bad small">⏳ ' + v.w + ' commande(s) en attente</div>' : '') + '</div><b class="' + (v.a <= 0 ? 'bad' : 'warn') + '">' + v.a + '</b></button>';
+      }).join('') + '</div>' : '<p class="muted">Rien à signaler ✔</p>');
+    }
+    return h;
+  }
+
+  /* ───────── 🚚 Livraison ───────── */
+  function deliveryHtml() {
+    var d = snap.delivery, h = '';
+    h += '<div class="grid">' + card('En livraison', F.int(d.inDelivery)) + card('Hors-zone', F.int(d.horsZoneCount), '', d.horsZoneCount ? 'neg' : '') +
+      card('Bloqués > ' + d.lateDays + ' j', F.int(d.stuckCount), '', d.stuckCount ? 'warnc' : '') + card('Retours en attente', F.int(d.pendingReturn)) + '</div>';
+    h += section('Par statut', bars(d.byStatut));
+    h += section('🔴 Hors-zone', parcels(d.horsZone, d.horsZoneCount));
+    h += section('🟠 Bloqués > ' + d.lateDays + ' jours', parcels(d.stuck, d.stuckCount));
+    h += section('↩️ Retours pas encore revenus', chips(d.pendingByStatut) + parcels(d.pendingList, d.pendingReturn));
+    h += section('🔄 Échanges', chips(d.changes));
+    return h;
+  }
+
+  /* ───────── ⚙️ Réglages ───────── */
+  function settingsHtml() {
+    return section('Connexion', '<label>URL du script (…/exec)<input id="sUrl" type="url" value="' + esc(cfg.url) + '" placeholder="https://script.google.com/macros/s/…/exec"></label>' +
+      '<label>Votre clé personnelle<input id="sKey" type="password" value="' + esc(cfg.key) + '" autocomplete="off"></label>' +
+      '<div class="btns"><button class="primary" id="sSave">Enregistrer</button><button id="sTest">Tester</button></div>' +
+      (state.user ? '<p class="good">Connecté : ' + esc(state.user) + '</p>' : '')) +
+      section('Sécurité', '<p class="muted small">Code demandé à l\'ouverture de l\'app.</p><div class="btns"><button id="sPin">' + (localStorage.getItem(LS.pin) ? 'Changer le code' : 'Créer un code') + '</button>' +
+        (localStorage.getItem(LS.pin) ? '<button id="sPinOff">Enlever le code</button>' : '') + '</div>' +
+        '<div class="btns"><button id="sWipe" class="danger">Effacer les données de ce téléphone</button></div>') +
+      section('Démo', '<label class="check"><input type="checkbox" id="sDemo"' + (cfg.demo ? ' checked' : '') + '> Mode démo (chiffres inventés, pour essayer)</label>') +
+      '<p class="muted center small">Flonce Manager v' + VERSION + '</p>';
+  }
+
+  /* ───────── events ───────── */
+  function bind() {
+    document.querySelectorAll('[data-go]').forEach(function (b) { b.onclick = function () { if (b.dataset.go) { state.tab = b.dataset.go; render(); window.scrollTo(0, 0); } }; });
+    document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { state.period = b.dataset.period; render(); }; });
+    document.querySelectorAll('[data-prod]').forEach(function (b) { b.onclick = function () { state.product = b.dataset.prod; render(); window.scrollTo(0, 0); }; });
+    var q = $('q');
+    if (q) q.oninput = function () { state.q = q.value; state.product = ''; var pos = q.selectionStart; render(); var n = $('q'); n.focus(); n.setSelectionRange(pos, pos); };
+    if ($('backList')) $('backList').onclick = function () { state.product = ''; render(); };
+    if ($('sSave')) $('sSave').onclick = function () {
+      cfg.url = $('sUrl').value.trim(); cfg.key = $('sKey').value.trim(); save(LS.cfg, cfg); toast('Enregistré'); refresh(true);
+    };
+    if ($('sTest')) $('sTest').onclick = async function () {
+      cfg.url = $('sUrl').value.trim(); cfg.key = $('sKey').value.trim();
+      try { var j = await api({ action: 'ping' }); state.user = j.user; save(LS.cfg, cfg); toast('Connexion OK ✔ (' + j.user + ')'); render(); }
+      catch (e) { toast('⚠ ' + e.message); }
+    };
+    if ($('sDemo')) $('sDemo').onchange = function () { cfg.demo = $('sDemo').checked; save(LS.cfg, cfg); snap = null; localStorage.removeItem(LS.snap); refresh(true); };
+    if ($('sPin')) $('sPin').onclick = async function () {
+      var p = prompt('Nouveau code (4 chiffres ou plus) :');
+      if (!p) return;
+      if (!/^\d{4,}$/.test(p)) return toast('4 chiffres minimum');
+      if (prompt('Retapez le code :') !== p) return toast('Les codes ne sont pas pareils');
+      localStorage.setItem(LS.pin, await sha(p)); toast('Code enregistré'); render();
+    };
+    if ($('sPinOff')) $('sPinOff').onclick = function () { if (confirm('Enlever le code ?')) { localStorage.removeItem(LS.pin); render(); } };
+    if ($('sWipe')) $('sWipe').onclick = function () {
+      if (!confirm('Effacer URL, clé, code et données de CE téléphone ? (rien n\'est effacé dans Google)')) return;
+      [LS.cfg, LS.snap, LS.pin].forEach(function (k) { localStorage.removeItem(k); });
+      location.reload();
+    };
+  }
+
+  /* ───────── PIN lock ───────── */
+  function lock(then) {
+    var hash = localStorage.getItem(LS.pin);
+    if (!hash) return then();
+    $('main').innerHTML = '<div class="lock"><div class="brand big">Flonce</div><input id="pin" type="password" inputmode="numeric" placeholder="Code" autofocus><button class="primary" id="pinGo">Ouvrir</button><p id="pinMsg" class="bad"></p></div>';
+    $('nav').innerHTML = ''; $('top').innerHTML = '';
+    var go = async function () {
+      if (await sha($('pin').value) === hash) { state.unlocked = true; then(); }
+      else { $('pinMsg').textContent = 'Code incorrect'; $('pin').value = ''; }
+    };
+    $('pinGo').onclick = go;
+    $('pin').onkeydown = function (e) { if (e.key === 'Enter') go(); };
+  }
+
+  function start() {
+    render();
+    if (cfg.url || cfg.demo) refresh(false);
+    var hiddenAt = 0;
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      if (localStorage.getItem(LS.pin) && Date.now() - hiddenAt > 5 * 60000) { lock(function () { render(); refresh(false); }); return; }
+      if (snap && Date.now() - new Date(snap.at).getTime() > 60000) refresh(false);
+    });
+    window.addEventListener('online', function () { refresh(false); });
+  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { });
+  lock(start);
+})();
