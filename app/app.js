@@ -2,7 +2,7 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.1.0';
+  var VERSION = '1.1.1';
   var F = window.Fmt, esc = F.esc;
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
   var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false };
@@ -356,7 +356,7 @@
         '<div class="btns"><button id="sWipe" class="danger">Effacer les données de ce téléphone</button></div>') +
       outboxHtml() +
       section('Démo', '<label class="check"><input type="checkbox" id="sDemo"' + (cfg.demo ? ' checked' : '') + '> Mode démo (chiffres inventés, pour essayer)</label>') +
-      '<p class="muted center small">Flonce Manager v' + VERSION + '</p>';
+      '<p class="muted center small">Flonce Manager v' + VERSION + (snap ? ' · données de ' + esc(F.when(snap.at)) + (snap.buildMs ? ' · calcul serveur ' + (snap.buildMs / 1000).toFixed(1) + ' s' : '') : '') + '</p>';
   }
 
   function outboxHtml() {
