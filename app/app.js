@@ -2,7 +2,7 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.5.1';
+  var VERSION = '1.6.0';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
@@ -197,6 +197,8 @@
     if (att) alerts.push(['warn', '📦 ' + att.count + ' en Attente stock (Reconfirmation)', 'stock']);
     var short = s.variants.filter(function (v) { return v.w > v.a; }).length;
     if (short) alerts.push(['bad', '📦 ' + short + ' variantes: commandes > stock', 'stock']);
+    if (snap.claims && snap.claims.notContacted) alerts.push(['warn', '⏳ ' + snap.claims.notContacted + ' réclamation(s) LIVCASH pas encore contactée(s)', 'delivery']);
+    if (snap.exchanges && snap.exchanges.late) alerts.push(['warn', '🔄 ' + snap.exchanges.late + ' échange(s) ouverts > ' + snap.exchanges.lateDays + ' j', 'delivery']);
     var pr = snap.products;
     if (pr && pr.noCostCount) alerts.push(['info', '💲 ' + pr.noCostCount + ' produit(s) livrés sans coût — bénéfice faux', '#nocost']);
     else if (k && k.cur.noCost) alerts.push(['info', 'ℹ️ ' + k.cur.noCost + ' livrées sans coût (Product Costs)', '']);
@@ -356,7 +358,24 @@
     h += section('🔴 Hors-zone', parcels(d.horsZone, d.horsZoneCount));
     h += section('🟠 Bloqués > ' + d.lateDays + ' jours', parcels(d.stuck, d.stuckCount));
     h += section('↩️ Retours pas encore revenus', chips(d.pendingByStatut) + parcels(d.pendingList, d.pendingReturn));
-    h += section('🔄 Échanges', chips(d.changes));
+    var ex = snap.exchanges, cl = snap.claims;
+    if (ex) h += section('🔄 Échanges en cours (' + ex.count + ')', chips(ex.byStep.map(function (x) { return { label: x.label, count: x.count }; })) +
+      (ex.late ? '<p class="small warn">' + ex.late + ' échange(s) ouverts depuis plus de ' + ex.lateDays + ' jours</p>' : '') +
+      (ex.list.length ? '<div class="list">' + ex.list.map(function (x) {
+        return '<div class="row"><div>' + (x.code ? '<button class="link" data-client="' + esc(x.code) + '">' + esc(x.code) + '</button> · ' : '') + esc(x.product) +
+          (x.size ? ' ' + esc(x.size) : '') + (x.color ? ' ' + esc(x.color) : '') + '<div class="muted">' + esc(x.step) + (x.city ? ' · ' + esc(x.city) : '') + '</div></div>' +
+          '<div class="days ' + (x.days > ex.lateDays ? 'bad' : '') + '">' + (x.days === null ? '' : x.days + ' j') + '</div></div>';
+      }).join('') + (ex.count > ex.list.length ? '<p class="muted center">+ ' + (ex.count - ex.list.length) + ' autres</p>' : '') + '</div>' : '<p class="muted">Aucun échange ouvert ✔</p>'));
+    else h += section('🔄 Échanges', chips(d.changes));
+    if (cl) h += section('⏳ Réclamations LIVCASH (' + cl.count + ')', cl.count ?
+      '<div class="grid">' + card('En attente', F.int(cl.count), F.money(cl.total) + ' en jeu', 'warnc') + card('Pas encore contactées', F.int(cl.notContacted), '', cl.notContacted ? 'neg' : '') + '</div>' +
+      (cl.results.length > 1 ? '<h3>Résultats</h3>' + chips(cl.results) : '') +
+      '<h3>Les plus anciennes</h3><div class="list">' + cl.list.map(function (x) {
+        return '<div class="row"><div>' + (x.code ? '<button class="link" data-client="' + esc(x.code) + '">' + esc(x.code) + '</button> · ' : '') + esc(x.product) +
+          '<div class="muted">' + esc(x.statut) + ' · ' + F.money(x.price) + (x.contacted ? ' · contactée ' + F.day(x.contacted) + (x.canal ? ' (' + esc(x.canal) + ')' : '') : ' · pas contactée') +
+          (x.answer ? '<br>💬 ' + esc(x.answer) : '') + '</div></div><div class="days ' + (x.days > 30 ? 'bad' : '') + '">' + (x.days === null ? '' : x.days + ' j') + '</div></div>';
+      }).join('') + (cl.count > cl.list.length ? '<p class="muted center">+ ' + (cl.count - cl.list.length) + ' autres dans la feuille</p>' : '') + '</div>' +
+      '<p class="muted small">On note le contact et le résultat dans l\'onglet ⏳ Réclamations LIVCASH du fichier équipe.</p>' : '<p class="muted">Aucune réclamation en attente ✔</p>');
     return h;
   }
 
