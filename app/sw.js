@@ -1,5 +1,5 @@
 /* Offline cache of the INTERFACE only (never the data answers: they are POST and cross-origin). Bump CACHE on each release. */
-var CACHE = 'flonce-manager-v1.7.0';
+var CACHE = 'flonce-manager-v2.0.0';
 // GitHub Pages sends max-age=600: without cache 'no-cache' / 'reload' the phone kept the OLD app.js up to 10 min after a release
 var FILES = ['./', './index.html', './app.css', './fmt.js', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', function (e) {
@@ -11,7 +11,15 @@ self.addEventListener('activate', function (e) {
   }).then(function () { return self.clients.claim(); }));
 });
 self.addEventListener('fetch', function (e) {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  var u = new URL(e.request.url);
+  // Inter font (Google Fonts): cache-first so it also works offline after the first open
+  if (e.request.method === 'GET' && /^fonts\.(googleapis|gstatic)\.com$/.test(u.hostname)) {
+    e.respondWith(caches.match(e.request).then(function (hit) {
+      return hit || fetch(e.request).then(function (r) { var copy = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copy); }); return r; });
+    }));
+    return;
+  }
+  if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   e.respondWith((e.request.mode === 'navigate' ? fetch(e.request) : fetch(e.request.url, { cache: 'no-cache' })).then(function (r) {
     var copy = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
     return r;
