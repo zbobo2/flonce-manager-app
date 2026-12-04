@@ -68,5 +68,72 @@
     colors.sort(function (a, b) { return String(a).localeCompare(String(b), 'fr'); });
     return { sizes: sizes, colors: colors, cell: function (s, c) { return map[s + '|' + c] || null; } };
   }
-  return { money: money, int: int, pct: pct, ratio: ratio, value: value, delta: delta, when: when, day: day, esc: esc, matches: matches, grid: grid };
+  /* ── date picker: periods are summed on the phone from the API's per-day block (same rules as the server) ── */
+  function p2(x) { return (x < 10 ? '0' : '') + x; }
+  function dms(k) { return Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10)); }
+  function dkey(ms) { var d = new Date(ms); return d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()); }
+  function addDays(k, n) { return dkey(dms(k) + n * 864e5); }
+  function localKey(d) { d = d || new Date(); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+  var PLABEL = { today: 'Aujourd\'hui', yesterday: 'Hier', week: '7 derniers jours', month: 'Ce mois' };
+  // key = today | yesterday | week | month | custom (from, to) -> { key, from, to, pfrom, pto, label }
+  function period(key, t, from, to) {
+    var r;
+    if (key === 'yesterday') { var y = addDays(t, -1); r = { from: y, to: y, pfrom: addDays(t, -2), pto: addDays(t, -2) }; }
+    else if (key === 'week') r = { from: addDays(t, -6), to: t, pfrom: addDays(t, -13), pto: addDays(t, -7) };
+    else if (key === 'month') {
+      var yy = +t.slice(0, 4), mm = +t.slice(5, 7), dd = +t.slice(8, 10), py = mm === 1 ? yy - 1 : yy, pm = mm === 1 ? 12 : mm - 1;
+      var pLast = new Date(Date.UTC(yy, mm - 1, 0)).getUTCDate();
+      r = { from: t.slice(0, 8) + '01', to: t, pfrom: py + '-' + p2(pm) + '-01', pto: py + '-' + p2(pm) + '-' + p2(Math.min(dd, pLast)) };
+    } else if (key === 'custom' && from && to) {
+      if (from > to) { var x = from; from = to; to = x; }
+      var n = Math.round((dms(to) - dms(from)) / 864e5) + 1;
+      r = { from: from, to: to, pfrom: addDays(from, -n), pto: addDays(from, -1) };
+    } else { key = 'today'; r = { from: t, to: t, pfrom: addDays(t, -1), pto: addDays(t, -1) }; }
+    r.key = key;
+    r.label = PLABEL[key] || (r.from === r.to ? day(r.from) : day(r.from) + ' → ' + day(r.to));
+    return r;
+  }
+  var SUMS = ['orders', 'confirmed', 'confirmedCnf', 'sent', 'delivered', 'revenue', 'cogs', 'noCost', 'ship', 'failed', 'ads', 'other', 'collected'];
+  function rt(a, b) { return b ? a / b : null; }
+  // days = API block {from, to, n, m, conf, products, prod}. -> sums + rates (as appKpis_), conf chips, top products; null when the
+  // window is wholly outside the data (no comparison then). partial = the window starts before the first day of data.
+  function sumDays(days, from, to, topMax) {
+    if (!days || !days.n || to < days.from || from > days.to) return null;
+    var a = Math.max(0, Math.round((dms(from) - dms(days.from)) / 864e5)), b = Math.min(days.n - 1, Math.round((dms(to) - dms(days.from)) / 864e5));
+    var k = {}, i;
+    SUMS.forEach(function (m) { var s = 0, arr = days.m[m] || []; for (i = a; i <= b; i++) s += arr[i] || 0; k[m] = s; });
+    k.gross = k.revenue - k.cogs - k.ship; k.net = k.gross - k.ads - k.other;
+    k.confRate = rt(k.confirmed, k.orders); k.delRate = rt(k.delivered, k.delivered + k.failed); k.retRate = rt(k.failed, k.delivered + k.failed);
+    k.aov = rt(k.revenue, k.delivered); k.cpd = rt(k.ads, k.delivered); k.roas = rt(k.revenue, k.ads); k.margin = rt(k.net, k.revenue);
+    k.partial = from < days.from;
+    k.conf = Object.keys(days.conf || {}).map(function (lb) { var s = 0; for (i = a; i <= b; i++) s += days.conf[lb][i] || 0; return { label: lb, count: s }; })
+      .filter(function (c) { return c.count > 0; }).sort(function (x, y) { return y.count - x.count || (x.label < y.label ? -1 : 1); });
+    var by = {};
+    (days.prod || []).forEach(function (r) {
+      if (r[0] < a || r[0] > b) return;
+      var n = days.products[r[1]], x = by[n] = by[n] || { p: n, del: 0, rev: 0, gross: 0, fail: 0 };
+      x.del += r[2]; x.rev += r[3]; x.fail += r[5];
+      if (r[2]) x.gross = x.gross === null || r[4] === null ? null : x.gross + r[4];
+    });
+    k.top = Object.keys(by).map(function (n) { var x = by[n]; x.delRate = rt(x.del, x.del + x.fail); return x; }).filter(function (x) { return x.del > 0; })
+      .sort(function (x, y) { return y.rev - x.rev || y.del - x.del || (x.p < y.p ? -1 : 1); }).slice(0, topMax || 8);
+    return k;
+  }
+  // Cash Book lines [{date, type, category, amount, ...}] -> money in / out of a window (transfers moved, not counted)
+  function cashSum(cash, from, to) {
+    var r = { inc: 0, exp: 0, list: [], cats: [] }, cats = {};
+    (cash || []).forEach(function (c) {
+      if (c.date < from || c.date > to) return;
+      r.list.push(c);
+      if (c.type !== 'Income' && c.type !== 'Expense') return;
+      if (c.type === 'Income') r.inc += c.amount; else r.exp += c.amount;
+      var x = cats[c.type + '|' + c.category] = cats[c.type + '|' + c.category] || { category: c.category, type: c.type, amount: 0, n: 0 };
+      x.amount += c.amount; x.n++;
+    });
+    r.net = r.inc - r.exp;
+    r.cats = Object.keys(cats).map(function (k) { return cats[k]; }).sort(function (x, y) { return y.amount - x.amount; });
+    return r;
+  }
+  return { money: money, int: int, pct: pct, ratio: ratio, value: value, delta: delta, when: when, day: day, esc: esc, matches: matches, grid: grid,
+    period: period, sumDays: sumDays, cashSum: cashSum, addDays: addDays, localKey: localKey };
 });

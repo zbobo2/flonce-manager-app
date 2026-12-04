@@ -2,11 +2,11 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '2.0.0';
+  var VERSION = '2.1.0';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
-  var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false,
+  var state = { tab: 'home', per: { key: 'today', from: '', to: '' }, pickOpen: false, done: {}, q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false,
     cq: '', cbusy: false, cres: null, cerr: '', anim: true, lastTab: '', sel: -1, allTodo: false };   // client lookup: kept in memory only, never saved on the phone
   var cfg = load(LS.cfg) || { url: '', key: '', demo: false };
   var snap = load(LS.snap);
@@ -101,11 +101,14 @@
   // a new write from a form: queue it, try to send now; a refusal comes back into the form
   async function submit(action, form, label) {
     var item = { opId: uid(), action: action, form: form, label: label, at: new Date().toISOString() };
+    var dk = action === 'invoice' ? 'i:' + form.ref : action === 'cost' ? 'c:' + form.id : '';
+    if (dk) state.done[dk] = Date.now();   // shown done at once (optimistic); undone below if the server refuses
     setOutbox(outbox().concat([item]));
     state.busy = true; render();
     var r = await sendOne(item);
     state.busy = false;
     if (r === 'invalid') {
+      if (dk) delete state.done[dk];
       var bad = outbox().filter(function (x) { return x.opId === item.opId; })[0];
       state.formErr = bad ? bad.errors : ['Erreur'];
       if (!state.form) toast('⚠ ' + state.formErr.join(' · '));
@@ -120,6 +123,7 @@
 
   /* ───────── icons (inline SVG, Lucide-style strokes, ISC) ───────── */
   var ICONS = {
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
     house: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M10 21v-6h4v6"/>',
     wallet: '<path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/>',
     package: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/><path d="m7.5 5.5 9 5"/>',
@@ -167,6 +171,31 @@
     'Hors-zone': 'bad', 'Refusé': 'bad', 'Annulé': 'bad', Retour: 'bad', Cancelled: 'bad' };
   function sevOf(label) { return SEV[noEmoji(label)] || ''; }
   function h1(title, right) { return '<div class="ptitle"><h1>' + title + '</h1>' + (right || '') + '</div>'; }
+  /* ───────── date picker (shared by Accueil and Argent) ───────── */
+  function todayKey() { return (snap.days && snap.days.to) || F.localKey(); }
+  function curPer() { return F.period(state.per.key, todayKey(), state.per.from, state.per.to); }
+  var OLD_KEYS = { today: 1, week: 1, month: 1 };
+  // KPIs of the chosen period { cur, prev, from, to } (+ conf chips, top). Old API without days: only its 3 periods.
+  function K() {
+    var p = curPer();
+    if (snap.days) {
+      var cur = F.sumDays(snap.days, p.from, p.to, 8) || F.sumDays({ n: 0 }, p.from, p.to);
+      return { cur: cur || {}, prev: F.sumDays(snap.days, p.pfrom, p.pto, 8) || {}, from: p.from, to: p.to, per: p };
+    }
+    var k = snap.kpis[OLD_KEYS[p.key] ? p.key : 'today'];
+    return { cur: k.cur, prev: k.prev, from: k.from, to: k.to, per: p, old: true };
+  }
+  function pickerHtml() {
+    var p = curPer(), d = snap.days, min = d ? d.from : '', max = todayKey();
+    var b = [['today', 'Aujourd\'hui'], ['yesterday', 'Hier'], ['week', '7 j'], ['month', 'Mois']].map(function (x) {
+      return '<button data-per="' + x[0] + '" class="' + (p.key === x[0] ? 'on' : '') + '">' + x[1] + '</button>';
+    }).join('') + '<button data-per="custom" class="cal' + (p.key === 'custom' ? ' on' : '') + '" aria-label="Choisir des dates">' + ic('calendar', 17) + '</button>';
+    var h = '<div class="picker"><div class="seg">' + b + '</div>';
+    if (state.pickOpen) h += '<div class="pickrow"><label>Du<input type="date" id="pFrom" min="' + min + '" max="' + max + '" value="' + (state.per.from || p.from) + '"></label>' +
+      '<label>Au<input type="date" id="pTo" min="' + min + '" max="' + max + '" value="' + (state.per.to || p.to) + '"></label><button class="ok" id="pOk">OK</button></div>';
+    else h += '<p class="muted small pdates">' + (p.from === p.to ? F.day(p.from) : F.day(p.from) + ' → ' + F.day(p.to)) + (d && p.from < d.from ? ' · données depuis le ' + F.day(d.from) : '') + '</p>';
+    return h + '</div>';
+  }
 
   /* ───────── shell ───────── */
   var TABS = [['home', 'house', 'Accueil'], ['money', 'wallet', 'Argent'], ['stock', 'package', 'Stock'], ['delivery', 'truck', 'Livraison'], ['settings', 'sliders', 'Réglages']];
@@ -321,7 +350,7 @@
   function kpiCards(defs, k) {
     return '<div class="grid">' + defs.map(function (d) {
       var dl = F.delta(d[2], k.cur[d[0]], k.prev[d[0]], d[3]);
-      var se = snap.series, sp = se && SPARK[d[0]] ? spark(se[SPARK[d[0]]].slice(state.period === 'month' ? 0 : -14)) : '';
+      var se = snap.series, sp = se && SPARK[d[0]] ? spark(se[SPARK[d[0]]].slice(k.per && k.per.key === 'month' ? 0 : -14)) : '';
       return card(d[1], F.value(d[2], k.cur[d[0]]), dl.text ? '<span class="' + dl.cls + '">' + dl.text + '</span> vs avant' : '', d[0] === 'net' ? (k.cur.net < 0 ? 'neg' : 'pos') : '', [d[2], k.cur[d[0]]], sp);
     }).join('') + '</div>';
   }
@@ -364,27 +393,25 @@
   }
   function healthOk(hl) { return '<span class="dot ok pulse"></span><span>Système OK · ' + esc(hl.items.map(function (i) { return i.text; }).join(' · ')) + '</span>'; }
   function homeHtml() {
-    var t = snap.today, k = snap.kpis[state.period], pr = snap.products;
-    var h = h1('Aujourd\'hui');
+    var t = snap.today, k = K(), pr = snap.products, c = k.cur, isToday = k.per.key === 'today' || k.old;
+    var v = isToday ? t : { newOrders: c.orders, confirmedToday: c.confirmedCnf, sentToday: c.sent, deliveredToday: c.delivered, revenueToday: c.revenue, confToday: c.conf || [] };
+    var h = h1(k.per.label) + pickerHtml();
     h += '<section class="today"><div class="tiles">' +
-      card('Nouvelles', F.int(t.newOrders), '', '', ['int', t.newOrders]) + card('Confirmées', F.int(t.confirmedToday), '', '', ['int', t.confirmedToday]) +
-      card('À expédier', F.int(t.toShip), 'confirmées, pas envoyées', '', ['int', t.toShip]) + card('Envoyées', F.int(t.sentToday), '', '', ['int', t.sentToday]) +
-      card('Livrées', F.int(t.deliveredToday), '', '', ['int', t.deliveredToday]) + card('CA livré', F.money(t.revenueToday), '', '', ['mad', t.revenueToday]) + '</div>' +
-      '<h3>Confirmation du jour</h3>' + chips(t.confToday) +
-      (t.reconf ? '<h3>Reconfirmation</h3>' + chips(t.reconf) : '') + '</section>';
+      card('Nouvelles', F.int(v.newOrders), '', '', ['int', v.newOrders]) + card('Confirmées', F.int(v.confirmedToday), '', '', ['int', v.confirmedToday]) +
+      card('À expédier', F.int(t.toShip), isToday ? 'confirmées, pas envoyées' : 'maintenant', '', ['int', t.toShip]) + card('Envoyées', F.int(v.sentToday), '', '', ['int', v.sentToday]) +
+      card('Livrées', F.int(v.deliveredToday), '', '', ['int', v.deliveredToday]) + card('CA livré', F.money(v.revenueToday), '', '', ['mad', v.revenueToday]) + '</div>' +
+      '<h3>' + (isToday ? 'Confirmation du jour' : 'Confirmation (commandes de la période)') + '</h3>' + chips(v.confToday) +
+      (t.reconf ? '<h3>Reconfirmation' + (isToday ? '' : ' · maintenant') + '</h3>' + chips(t.reconf) : '') + '</section>';
     h += todoHtml(k);
     h += trendHtml(snap.series);
-    var seg = '<div class="seg">' + [['today', 'Jour'], ['week', '7 jours'], ['month', 'Mois']].map(function (p) {
-      return '<button data-period="' + p[0] + '" class="' + (state.period === p[0] ? 'on' : '') + '">' + p[1] + '</button>';
-    }).join('') + '</div>';
-    h += section('Chiffres', seg + '<p class="muted small">' + F.day(k.from) + ' → ' + F.day(k.to) + ' · commandes par date de commande, livraisons et retours par date du statut</p>' + kpiCards(KPI_MAIN, k) +
+    h += section('Chiffres', '<p class="muted small">' + k.per.label + ' · ' + F.day(k.from) + ' → ' + F.day(k.to) + ' · commandes par date de commande, livraisons et retours par date du statut</p>' + kpiCards(KPI_MAIN, k) +
       '<details><summary>' + ic('right', 16, 'chev') + 'Détails du bénéfice</summary>' + kpiCards(KPI_MORE, k) + '</details>');
     if (pr) h += topHtml(pr, k);
     return h;
   }
 
   function topHtml(pr, k) {
-    var list = (pr.top && pr.top[state.period]) || [];
+    var list = k.cur.top || (k.old && pr.top && pr.top[k.per.key]) || [];
     var h = section('Top produits', '<p class="muted small">' + F.day(k.from) + ' → ' + F.day(k.to) + ' · par CA livré · touchez pour le stock</p>' +
       (list.length ? '<div class="list">' + list.map(function (x, i) {
         return '<button class="row" data-stock="' + esc(x.p) + '"><span class="rank">' + (i + 1) + '</span><span class="mid"><span class="t">' + esc(x.p) + '</span>' +
@@ -435,12 +462,35 @@
   }
 
   /* ───────── Argent ───────── */
+  var CASH_SHOW = 8;
+  // a tapped Reçu / OK shows done at once; "envoi…" while the phone is still sending; hidden again only if a NEWER snapshot still lists it
+  function done(key) { var t = state.done[key]; return !!t && !(snap.at && Date.parse(snap.at) > t); }
+  function doneTag(word, sending) { return '<span class="pend good">' + ic('check', 16) + ' ' + word + (sending ? ' <span class="muted">· envoi…</span>' : '') + '</span>'; }
+  function cashRow(x) {
+    var inc = x.type === 'Income', exp = x.type === 'Expense', sign = inc ? '+' : exp ? '−' : '⇄';
+    return '<div class="row"><span class="tile ' + (inc ? 'good' : exp ? 'bad' : '') + '">' + ic(inc ? 'in' : exp ? 'out' : 'swap', 16) + '</span><div class="mid"><span class="t">' + esc(x.category) + '</span><span class="meta">' + F.day(x.date) + ' · ' + esc(x.account) + (x.to ? ' → ' + esc(x.to) : '') + (x.note ? ' · ' + esc(x.note) : '') + '</span></div>' +
+      '<b class="' + (inc ? 'good' : exp ? 'bad' : '') + '">' + sign + ' ' + M(x.amount) + '</b></div>';
+  }
+  // money in / out of the chosen period (Cash Book by txn date; transfers listed, not counted)
+  function cashHtml() {
+    var p = curPer(), r = F.cashSum(snap.cash, p.from, p.to), more = state.allCash ? r.list.length : CASH_SHOW;
+    var h = '<div class="tiles3">' + card('Entrées', F.money(r.inc), '', 'pos', ['mad', r.inc]) + card('Sorties', F.money(r.exp), '', 'neg', ['mad', r.exp]) +
+      card('Net', F.money(r.net), '', r.net < 0 ? 'neg' : 'pos', ['mad', r.net]) + '</div>';
+    if (r.cats.length) h += '<h3>Par catégorie</h3><div class="list">' + r.cats.map(function (c) {
+      return '<div class="row"><div class="mid"><span class="t">' + esc(c.category) + '</span><span class="meta">' + c.n + ' opération(s)</span></div><b class="' + (c.type === 'Income' ? 'good' : 'bad') + '">' + (c.type === 'Income' ? '+' : '−') + ' ' + M(c.amount) + '</b></div>';
+    }).join('') + '</div>';
+    h += r.list.length ? '<h3>Opérations</h3><div class="list">' + r.list.slice(0, more).map(cashRow).join('') +
+      (r.list.length > CASH_SHOW ? '<button class="row more" id="cashMore"><span class="mid"><span class="t">' + (state.allCash ? 'Réduire' : 'Voir tout (' + r.list.length + ')') + '</span></span>' + ic('down', 16, 'chev' + (state.allCash ? ' up' : '')) + '</button>' : '') + '</div>'
+      : '<p class="muted">Aucune opération sur la période.</p>';
+    return section('Entrées et sorties', h, { icon: 'swap' });
+  }
   function moneyHtml() {
     var m = snap.money, sn = m.snap || {};
     var h = h1('Argent') + '<button class="primary wide" id="newExpense">' + ic('plus', 18) + ' Dépense / Revenu / Transfert</button>' +
       section('Comptes', '<div class="total"><span class="val" data-k="mad" data-v="' + m.total + '">' + M(m.total) + '</span></div>' + '<div class="list">' + m.accounts.map(function (a) {
         return '<div class="row"><div class="mid"><span class="t">' + esc(a.name) + '</span></div><b class="' + (a.balance < 0 ? 'bad' : '') + '">' + M(a.balance) + '</b></div>';
       }).join('') + '</div>');
+    if (snap.cash) h += '<div class="pgap"></div>' + pickerHtml() + cashHtml();
     h += section('À recevoir / à payer', '<div class="grid">' +
       card('COD chez LIVCASH', F.money(sn.codLiv), 'livré, pas encore facturé') +
       card('Payé par LIVCASH', F.money(sn.invRecv), 'pas encore reçu') +
@@ -455,13 +505,13 @@
       m.invoices.map(function (x) {
         var acc = x.account || 'Cash';
         return '<div class="row two"><div class="mid"><span class="t"><b>' + esc(x.ref) + '</b> · ' + M(x.total) + '</span><span class="meta">payée ' + F.day(x.paid) + ' · ' + x.parcels + ' colis</span></div>' +
-          (pend['i:' + x.ref] ? '<span class="muted pend">' + ic('clock', 16) + ' en attente</span>' : '<div class="act"><select data-invacc="' + esc(x.ref) + '">' + opts(accs.indexOf(acc) >= 0 ? accs : accs.concat([acc]), acc) + '</select>' +
+          (pend['i:' + x.ref] || done('i:' + x.ref) ? doneTag('Reçu', pend['i:' + x.ref]) : '<div class="act"><select data-invacc="' + esc(x.ref) + '">' + opts(accs.indexOf(acc) >= 0 ? accs : accs.concat([acc]), acc) + '</select>' +
           '<button class="ok" data-inv="' + esc(x.ref) + '" data-total="' + x.total + '">' + ic('check', 16) + ' Reçu</button></div>') + '</div>';
       }).join('') + '</div>', { icon: 'receipt', count: m.invoicesCount });
     if (m.costs && m.costsCount) h += section('Coûts d\'achat à confirmer', '<p class="muted small">Prix d\'achat unitaire → sert au bénéfice. OK = copié dans Product Costs.</p><div class="list">' +
       m.costs.map(function (x) {
         return '<div class="row two"><div class="mid"><span class="t"><b>' + esc(x.product) + '</b> ' + esc(x.size) + ' ' + esc(x.color) + '</span><span class="meta">' + F.day(x.date) + ' · ' + x.qty + ' pcs' + (x.supplier ? ' · ' + esc(x.supplier) : '') + '</span></div>' +
-          (pend['c:' + x.id] ? '<span class="muted pend">' + ic('clock', 16) + ' en attente</span>' : '<div class="act"><input class="unit" inputmode="decimal" data-unit="' + esc(x.id) + '" value="' + (x.unit > 0 ? x.unit : '') + '" placeholder="DH"><button class="ok" data-cost="' + esc(x.id) + '">OK</button></div>') + '</div>';
+          (pend['c:' + x.id] || done('c:' + x.id) ? doneTag('Coût OK', pend['c:' + x.id]) : '<div class="act"><input class="unit" inputmode="decimal" data-unit="' + esc(x.id) + '" value="' + (x.unit > 0 ? x.unit : '') + '" placeholder="DH"><button class="ok" data-cost="' + esc(x.id) + '">OK</button></div>') + '</div>';
       }).join('') + '</div>', { icon: 'tag', count: m.costsCount });
     h += section('Dernières opérations', m.last.length ? '<div class="list">' + m.last.map(function (x) {
       var inc = x.type === 'Income', exp = x.type === 'Expense', sign = inc ? '+' : exp ? '−' : '⇄';
@@ -646,7 +696,20 @@
     document.querySelectorAll('[data-client]').forEach(function (b) { b.onclick = function () { state.tab = 'client'; window.scrollTo(0, 0); lookup(b.dataset.client); }; });
     if ($('cform')) $('cform').onsubmit = function (e) { e.preventDefault(); lookup($('cq').value); };
     document.querySelectorAll('[data-stock]').forEach(function (b) { b.onclick = function () { state.tab = 'stock'; state.q = ''; state.product = b.dataset.stock; render(); window.scrollTo(0, 0); }; });
-    document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { buzz(); state.period = b.dataset.period; state.anim = true; var y = window.scrollY; render(); window.scrollTo(0, y); }; });
+    document.querySelectorAll('[data-per]').forEach(function (b) {
+      b.onclick = function () {
+        buzz(); var y = window.scrollY;
+        if (b.dataset.per === 'custom') { state.pickOpen = !state.pickOpen; render(); window.scrollTo(0, y); return; }
+        state.per = { key: b.dataset.per, from: '', to: '' }; state.pickOpen = false; state.allCash = false; state.anim = true; render(); window.scrollTo(0, y);
+      };
+    });
+    if ($('pOk')) $('pOk').onclick = function () {
+      var a = $('pFrom').value, z = $('pTo').value;
+      if (!a || !z) { toast('Choisissez les deux dates'); return; }
+      buzz(); var y = window.scrollY;
+      state.per = { key: 'custom', from: a, to: z }; state.pickOpen = false; state.allCash = false; state.anim = true; render(); window.scrollTo(0, y);
+    };
+    if ($('cashMore')) $('cashMore').onclick = function () { buzz(); state.allCash = !state.allCash; var y = window.scrollY; render(); window.scrollTo(0, y); };
     bindTrend();
     document.querySelectorAll('[data-prod]').forEach(function (b) { b.onclick = function () { state.product = b.dataset.prod; render(); window.scrollTo(0, 0); }; });
     if ($('newExpense')) $('newExpense').onclick = function () { openForm('expense'); };
