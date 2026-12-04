@@ -2,8 +2,9 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.1.1';
+  var VERSION = '1.2.0';
   var F = window.Fmt, esc = F.esc;
+  var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
   var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false };
   var cfg = load(LS.cfg) || { url: '', key: '', demo: false };
@@ -29,14 +30,14 @@
       d.at = new Date().toISOString();
       if (body.action === 'ping') return { ok: true, user: 'Démo' };
       if (body.action === 'forms') return { ok: true, user: 'Démo', data: d.demoForms };
-      if (body.action === 'expense' || body.action === 'receive') return { ok: true, message: 'Démo: rien n\'est écrit ✔' };
+      if (WRITES.indexOf(body.action) >= 0) return { ok: true, message: 'Démo: rien n\'est écrit ✔' };
       return { ok: true, user: 'Démo', data: d };
     }
     if (!cfg.url || !cfg.key) throw new Error('Réglages: collez l\'URL et votre clé.');
     body.key = cfg.key;
     var res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' });
     var j = await res.json();
-    if (body.action === 'expense' || body.action === 'receive') return j;   // the caller reads ok / errors
+    if (WRITES.indexOf(body.action) >= 0) return j;   // the caller reads ok / errors
     if (!j.ok) throw new Error(j.error === 'cle invalide' ? 'Clé refusée (révoquée ou mal copiée).' : (j.error || 'Erreur'));
     return j;
   }
@@ -102,11 +103,12 @@
     if (r === 'invalid') {
       var bad = outbox().filter(function (x) { return x.opId === item.opId; })[0];
       state.formErr = bad ? bad.errors : ['Erreur'];
+      if (!state.form) toast('⚠ ' + state.formErr.join(' · '));
       setOutbox(outbox().filter(function (x) { return x.opId !== item.opId; }));
       render(); return;
     }
     if (r === 'offline') toast('📴 Hors ligne: gardé, envoyé dès que la connexion revient');
-    state.form = ''; state.ef = null; state.rf = null; state.formErr = [];
+    if (state.form) { state.form = ''; state.ef = null; state.rf = null; state.formErr = []; }
     if (r === 'ok') refresh(true); else render();
     window.scrollTo(0, 0);
   }
@@ -220,6 +222,21 @@
       (m.suppliers.length ? '<h3>Par fournisseur</h3><div class="list">' + m.suppliers.map(function (s) {
         return '<div class="row"><div>' + esc(s.name) + '</div><b>' + F.money(s.owed) + '</b></div>';
       }).join('') + '</div>' : ''));
+    var pend = {};
+    outbox().forEach(function (x) { if (x.action === 'invoice') pend['i:' + x.form.ref] = 1; if (x.action === 'cost') pend['c:' + x.form.id] = 1; });
+    var accs = m.accounts.map(function (a) { return a.name; });
+    if (m.invoices && m.invoicesCount) h += section('🧾 LIVCASH a payé — à recevoir', '<p class="muted small">' + m.invoicesCount + ' facture(s) · ' + F.money(m.invoicesTotal) + '. Touchez ✔ quand l\'argent est arrivé.</p><div class="list">' +
+      m.invoices.map(function (x) {
+        var acc = x.account || 'Cash';
+        return '<div class="row inv"><div><b>' + esc(x.ref) + '</b> · ' + F.money(x.total) + '<div class="muted">payée ' + F.day(x.paid) + ' · ' + x.parcels + ' colis</div></div>' +
+          (pend['i:' + x.ref] ? '<span class="muted">⏳</span>' : '<div class="act"><select data-invacc="' + esc(x.ref) + '">' + opts(accs.indexOf(acc) >= 0 ? accs : accs.concat([acc]), acc) + '</select>' +
+          '<button class="ok" data-inv="' + esc(x.ref) + '" data-total="' + x.total + '">✔ Reçu</button></div>') + '</div>';
+      }).join('') + '</div>');
+    if (m.costs && m.costsCount) h += section('💲 Coûts d\'achat à confirmer (' + m.costsCount + ')', '<p class="muted small">Prix d\'achat unitaire → sert au bénéfice. OK = copié dans Product Costs.</p><div class="list">' +
+      m.costs.map(function (x) {
+        return '<div class="row inv"><div><b>' + esc(x.product) + '</b> ' + esc(x.size) + ' ' + esc(x.color) + '<div class="muted">' + F.day(x.date) + ' · ' + x.qty + ' pcs' + (x.supplier ? ' · ' + esc(x.supplier) : '') + '</div></div>' +
+          (pend['c:' + x.id] ? '<span class="muted">⏳</span>' : '<div class="act"><input class="unit" inputmode="decimal" data-unit="' + esc(x.id) + '" value="' + (x.unit > 0 ? x.unit : '') + '" placeholder="DH"><button class="ok" data-cost="' + esc(x.id) + '">OK</button></div>') + '</div>';
+      }).join('') + '</div>');
     h += section('Dernières opérations', m.last.length ? '<div class="list">' + m.last.map(function (x) {
       var sign = x.type === 'Income' ? '+' : x.type === 'Expense' ? '−' : '⇄';
       return '<div class="row"><div>' + esc(x.category) + '<div class="muted">' + F.day(x.date) + ' · ' + esc(x.account) + (x.to ? ' → ' + esc(x.to) : '') + (x.note ? ' · ' + esc(x.note) : '') + '</div></div>' +
@@ -401,6 +418,20 @@
       submit('receive', { product: r.product, supplier: r.supplier, date: r.date, notes: r.notes, cells: cells },
         (r.mode === 'fix' ? 'Correction −' : 'Réception +') + n + ' · ' + r.product);
     };
+    document.querySelectorAll('[data-inv]').forEach(function (b) {
+      b.onclick = function () {
+        var ref = b.dataset.inv, sel = document.querySelector('[data-invacc="' + ref + '"]'), acc = sel ? sel.value : '';
+        if (!confirm('Facture ' + ref + ' : ' + F.money(Number(b.dataset.total)) + ' reçus dans « ' + acc + ' » ?')) return;
+        submit('invoice', { ref: ref, account: acc }, 'LIVCASH ' + ref + ' ✔ ' + F.money(Number(b.dataset.total)) + ' → ' + acc);
+      };
+    });
+    document.querySelectorAll('[data-cost]').forEach(function (b) {
+      b.onclick = function () {
+        var id = b.dataset.cost, inp = document.querySelector('[data-unit="' + id + '"]'), v = Number(String(inp.value).replace(',', '.'));
+        if (!(v > 0)) { toast('Coût unitaire > 0'); inp.focus(); return; }
+        submit('cost', { id: id, unit: inp.value }, 'Coût ' + id + ' = ' + F.money(v));
+      };
+    });
     document.querySelectorAll('[data-drop]').forEach(function (b) { b.onclick = function () { if (confirm('Supprimer cette opération (pas encore envoyée) ?')) { setOutbox(outbox().filter(function (x) { return x.opId !== b.dataset.drop; })); render(); } }; });
     if ($('obSend')) $('obSend').onclick = function () { setOutbox(outbox().map(function (x) { delete x.errors; return x; })); flush(); };
     var q = $('q');

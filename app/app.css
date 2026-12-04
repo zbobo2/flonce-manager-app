@@ -82,3 +82,8 @@ button.wide:disabled { opacity: .5; }
 section.form select, section.form input:not(.q) { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; font: inherit; background: #fff; margin-top: 4px; color: var(--ink); }
 .qgrid td { padding: 3px; } .qgrid input { width: 100%; min-width: 42px; padding: 9px 2px; text-align: center; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-weight: 700; }
 .units { font-weight: 800; text-align: right; margin: 6px 2px; min-height: 1.2em; }
+.row.inv { align-items: center; }
+.act { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+.act select, .act input.unit { padding: 7px 6px; border: 1px solid var(--line); border-radius: 9px; font: inherit; font-size: 13px; background: #fff; max-width: 92px; }
+.act input.unit { width: 70px; text-align: right; }
+button.ok { border: 0; background: var(--good); color: #fff; border-radius: 9px; padding: 8px 10px; font-weight: 700; white-space: nowrap; }
