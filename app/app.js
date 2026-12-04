@@ -2,7 +2,7 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '2.1.0';
+  var VERSION = '2.1.1';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
@@ -337,14 +337,14 @@
 
   /* ───────── Accueil ───────── */
   var KPI_MAIN = [
-    ['orders', 'Commandes', 'int', true], ['confRate', 'Taux confirmation', 'pct', true], ['delivered', 'Livrées', 'int', true],
+    ['orders', 'Commandes', 'int', true], ['confirmed', 'Confirmées', 'int', true], ['confRate', 'Taux confirmation', 'pct', true], ['delivered', 'Livrées', 'int', true],
     ['delRate', 'Taux livraison', 'pct', true], ['revenue', 'CA livré', 'mad', true], ['net', 'Bénéfice net', 'mad', true],
-    ['ads', 'Pub (FB Ads)', 'mad', null], ['cpd', 'Pub / livrée', 'mad', false], ['roas', 'ROAS', 'x', true], ['retRate', 'Taux retour', 'pct', false]
+    ['ads', 'Pub (FB Ads)', 'mad', null], ['cpd', 'Pub / livrée', 'mad', false], ['roas', 'ROAS', 'x', true]
   ];
   var KPI_MORE = [
     ['gross', 'Bénéfice brut', 'mad', true], ['cogs', 'Coût marchandise', 'mad', null], ['ship', 'Livraison (estim.)', 'mad', null],
     ['other', 'Autres dépenses', 'mad', null], ['aov', 'Panier moyen', 'mad', true], ['margin', 'Marge nette', 'pct', true],
-    ['failed', 'Retours / refus', 'int', false], ['collected', 'COD encaissé', 'mad', true]
+    ['retRate', 'Taux retour', 'pct', false], ['failed', 'Retours / refus', 'int', false], ['collected', 'COD encaissé', 'mad', true]
   ];
   var SPARK = { orders: 'orders', delivered: 'delivered', revenue: 'revenue' };   // KPI -> series used for its sparkline
   function kpiCards(defs, k) {
