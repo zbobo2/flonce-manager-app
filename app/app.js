@@ -2,12 +2,15 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var F = window.Fmt, esc = F.esc;
-  var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin' };
-  var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '' };
+  var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
+  var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false };
   var cfg = load(LS.cfg) || { url: '', key: '', demo: false };
   var snap = load(LS.snap);
+  var forms = load(LS.forms);
+  function outbox() { return load(LS.outbox) || []; }
+  function setOutbox(list) { save(LS.outbox, list); }
 
   function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   function save(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
@@ -24,12 +27,16 @@
       var r = await fetch('demo.json', { cache: 'no-store' });
       var d = await r.json();
       d.at = new Date().toISOString();
-      return body.action === 'ping' ? { ok: true, user: 'Démo' } : { ok: true, user: 'Démo', data: d };
+      if (body.action === 'ping') return { ok: true, user: 'Démo' };
+      if (body.action === 'forms') return { ok: true, user: 'Démo', data: d.demoForms };
+      if (body.action === 'expense' || body.action === 'receive') return { ok: true, message: 'Démo: rien n\'est écrit ✔' };
+      return { ok: true, user: 'Démo', data: d };
     }
     if (!cfg.url || !cfg.key) throw new Error('Réglages: collez l\'URL et votre clé.');
     body.key = cfg.key;
     var res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' });
     var j = await res.json();
+    if (body.action === 'expense' || body.action === 'receive') return j;   // the caller reads ok / errors
     if (!j.ok) throw new Error(j.error === 'cle invalide' ? 'Clé refusée (révoquée ou mal copiée).' : (j.error || 'Erreur'));
     return j;
   }
@@ -43,6 +50,65 @@
       state.error = navigator.onLine === false ? 'Hors ligne — dernières données affichées.' : (e.message || String(e));
     }
     state.loading = false; render();
+  }
+
+  function uid() { return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(16) + Math.random().toString(16).slice(2)).replace(/[^a-z0-9-]/gi, '').slice(0, 36); }
+  async function loadForms(fresh) {
+    try { var j = await api({ action: 'forms', fresh: !!fresh }); forms = j.data; save(LS.forms, forms); }
+    catch (e) { if (!forms) toast('⚠ Listes indisponibles: ' + e.message); }
+    if (state.form) render();
+  }
+  // send one queued write. -> 'ok' | 'invalid' (server refused: kept with its errors) | 'offline' (kept, retried later)
+  async function sendOne(item) {
+    var j;
+    try { j = await api({ action: item.action, opId: item.opId, form: item.form }); }
+    catch (e) { return 'offline'; }
+    var list = outbox();
+    if (j.ok) {
+      setOutbox(list.filter(function (x) { return x.opId !== item.opId; }));
+      var sent = load(LS.sent) || [];
+      sent.unshift({ label: item.label, at: new Date().toISOString(), msg: j.message || '' });
+      save(LS.sent, sent.slice(0, 20));
+      toast(j.message || 'Enregistré ✔');
+      return 'ok';
+    }
+    if (j.retry) return 'offline';
+    list.forEach(function (x) { if (x.opId === item.opId) x.errors = j.errors || [j.error || 'Erreur']; });
+    setOutbox(list);
+    return 'invalid';
+  }
+  var flushing = false;
+  async function flush() {
+    if (flushing) return;
+    flushing = true;
+    var sentAny = false;
+    try {
+      var items = outbox().filter(function (x) { return !x.errors; });
+      for (var i = 0; i < items.length; i++) {
+        var r = await sendOne(items[i]);
+        if (r === 'offline') break;
+        if (r === 'ok') sentAny = true;
+      }
+    } finally { flushing = false; }
+    if (sentAny) refresh(true); else render();
+  }
+  // a new write from a form: queue it, try to send now; a refusal comes back into the form
+  async function submit(action, form, label) {
+    var item = { opId: uid(), action: action, form: form, label: label, at: new Date().toISOString() };
+    setOutbox(outbox().concat([item]));
+    state.busy = true; render();
+    var r = await sendOne(item);
+    state.busy = false;
+    if (r === 'invalid') {
+      var bad = outbox().filter(function (x) { return x.opId === item.opId; })[0];
+      state.formErr = bad ? bad.errors : ['Erreur'];
+      setOutbox(outbox().filter(function (x) { return x.opId !== item.opId; }));
+      render(); return;
+    }
+    if (r === 'offline') toast('📴 Hors ligne: gardé, envoyé dès que la connexion revient');
+    state.form = ''; state.ef = null; state.rf = null; state.formErr = [];
+    if (r === 'ok') refresh(true); else render();
+    window.scrollTo(0, 0);
   }
 
   /* ───────── shell ───────── */
@@ -63,7 +129,11 @@
     renderTop(); renderNav();
     var h = '';
     if (state.error) h += '<div class="banner">' + esc(state.error) + '</div>';
-    if (state.tab === 'settings') h += settingsHtml();
+    var ob = outbox();
+    if (ob.length && !state.form) h += '<button class="banner obx" data-go="settings">⏳ ' + ob.length + ' opération(s) en attente' + (ob.some(function (x) { return x.errors; }) ? ' · ⚠ à corriger' : '') + '</button>';
+    if (state.form === 'expense') h += expenseHtml();
+    else if (state.form === 'receive') h += receiveHtml();
+    else if (state.tab === 'settings') h += settingsHtml();
     else if (!snap) h += '<div class="empty">' + (cfg.url || cfg.demo ? (state.loading ? 'Chargement…' : 'Pas encore de données. Touchez ↻.') : 'Bienvenue 👋<br>Allez dans ⚙️ Réglages pour coller l\'URL et votre clé.') + '</div>';
     else h += ({ home: homeHtml, money: moneyHtml, stock: stockHtml, delivery: deliveryHtml }[state.tab])();
     $('main').innerHTML = h;
@@ -140,7 +210,7 @@
   /* ───────── 💰 Argent ───────── */
   function moneyHtml() {
     var m = snap.money, sn = m.snap || {};
-    var h = section('Comptes', '<div class="total">' + F.money(m.total) + '</div>' + '<div class="list">' + m.accounts.map(function (a) {
+    var h = '<button class="primary wide" id="newExpense">＋ Dépense / Revenu / Transfert</button>' + section('Comptes', '<div class="total">' + F.money(m.total) + '</div>' + '<div class="list">' + m.accounts.map(function (a) {
       return '<div class="row"><div>' + esc(a.name) + '</div><b class="' + (a.balance < 0 ? 'bad' : '') + '">' + F.money(a.balance) + '</b></div>';
     }).join('') + '</div>');
     h += section('À recevoir / à payer', '<div class="grid">' +
@@ -160,7 +230,7 @@
 
   /* ───────── 📦 Stock ───────── */
   function stockHtml() {
-    var s = snap.stock, h = '';
+    var s = snap.stock, h = '<button class="primary wide" id="newReceive">📥 Réception de stock / correction</button>';
     h += '<div class="grid">' + card('Pièces dispo', F.int(s.totals.units)) + card('Variantes à 0', F.int(s.totals.zero), 'sur ' + s.totals.variants) + '</div>';
     h += '<div class="search"><input id="q" type="search" placeholder="🔍 Chercher un produit, une couleur…" value="' + esc(state.q) + '"></div>';
     if (state.product) {
@@ -203,6 +273,78 @@
     return h;
   }
 
+  /* ───────── ＋ forms ───────── */
+  var TYPES = [['Dépense', 'Expense'], ['Revenu', 'Income'], ['Transfert', 'Transfer']];
+  function today() { var d = new Date(), p = function (x) { return (x < 10 ? '0' : '') + x; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
+  function opts(list, cur, empty) {
+    return (empty !== undefined ? '<option value="">' + esc(empty) + '</option>' : '') + list.map(function (v) {
+      return '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + '>' + esc(v) + '</option>';
+    }).join('');
+  }
+  function formHead(title) {
+    return '<div class="fhead"><h2>' + title + '</h2><button class="link" id="fClose">✕ Annuler</button></div>' +
+      (state.formErr.length ? '<div class="banner errs">' + state.formErr.map(esc).join('<br>') + '</div>' : '');
+  }
+  function noForms() {
+    return formHead('…') + '<div class="empty">' + (navigator.onLine === false ? 'Hors ligne: les listes n\'ont jamais été chargées.' : 'Chargement des listes…') + '</div>';
+  }
+  function expenseHtml() {
+    if (!forms) return noForms();
+    var f = forms.money, e = state.ef;
+    var typeEn = TYPES.filter(function (t) { return t[0] === e.type; })[0][1];
+    var cats = f.categories.filter(function (c) { return c.type === typeEn; }).map(function (c) { return c.name; });
+    var isAds = /ads/i.test(e.category);
+    return '<section class="form">' + formHead('＋ Opération') +
+      '<div class="seg">' + TYPES.map(function (t) { return '<button data-etype="' + t[0] + '" class="' + (e.type === t[0] ? 'on' : '') + '">' + t[0] + '</button>'; }).join('') + '</div>' +
+      '<label>Montant (DH)<input id="eAmount" inputmode="decimal" value="' + esc(e.amount) + '" placeholder="0"></label>' +
+      '<label>Catégorie<select id="eCat">' + opts(cats, e.category, '— choisir —') + '</select></label>' +
+      '<label>' + (typeEn === 'Transfer' ? 'Depuis le compte' : 'Compte') + '<select id="eAcc">' + opts(f.accounts, e.account, '— choisir —') + '</select></label>' +
+      (typeEn === 'Transfer' ? '<label>Vers le compte<select id="eTo">' + opts(f.accounts, e.to, '— choisir —') + '</select></label>' : '') +
+      (typeEn === 'Expense' ? '<label>Fournisseur' + (e.category === 'Supplier payment' ? '' : ' (optionnel)') + '<select id="eSup">' + opts(f.suppliers, e.supplier, '—') + '</select></label>' : '') +
+      (isAds ? '<label>Produit (optionnel)<select id="eProd">' + opts(f.products, e.product, '— tous —') + '</select></label>' : '') +
+      '<label>Date<input id="eDate" type="date" value="' + esc(e.date) + '"></label>' +
+      '<label>Note' + (e.category === 'Other expense' ? ' (obligatoire)' : '') + '<input id="eNote" value="' + esc(e.note) + '" placeholder="ex: taxi, carton…"></label>' +
+      '<button class="primary wide" id="eSave"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Envoi…' : 'Enregistrer') + '</button></section>';
+  }
+  function curProduct() { return forms && forms.stock.products.filter(function (p) { return p.id === state.rf.product; })[0]; }
+  function receiveHtml() {
+    if (!forms) return noForms();
+    var f = forms.stock, r = state.rf, p = curProduct();
+    var h = '<section class="form">' + formHead('📥 Stock') +
+      '<div class="seg"><button data-rmode="in" class="' + (r.mode === 'in' ? 'on' : '') + '">Réception</button><button data-rmode="fix" class="' + (r.mode === 'fix' ? 'on' : '') + '">Correction (−)</button></div>' +
+      '<label>Produit<select id="rProd"><option value="">— choisir —</option>' + f.products.map(function (x) {
+        return '<option value="' + esc(x.id) + '"' + (x.id === r.product ? ' selected' : '') + '>' + esc(x.name && x.name !== x.id ? x.name + ' (' + x.id + ')' : x.id) + '</option>';
+      }).join('') + '</select></label>';
+    if (p) {
+      var sizes = p.sizes.length ? p.sizes : [''], colors = p.colors.length ? p.colors : [''];
+      h += '<p class="muted small">' + (r.mode === 'fix' ? 'Pièces à ENLEVER (perdues, abîmées, erreur de saisie)' : 'Pièces reçues') + ' — vide = 0</p>' +
+        '<div class="tablewrap"><table class="sgrid qgrid"><tr><th></th>' + sizes.map(function (z) { return '<th>' + esc(z || '—') + '</th>'; }).join('') + '</tr>' +
+        colors.map(function (c) {
+          return '<tr><th>' + esc(c || '—') + '</th>' + sizes.map(function (z) {
+            var k = z + '|' + c;
+            return '<td><input class="q" data-k="' + esc(k) + '" inputmode="numeric" value="' + esc(r.q[k] || '') + '"></td>';
+          }).join('') + '</tr>';
+        }).join('') + '</table></div><p class="units" id="rUnits">' + unitsText() + '</p>';
+    }
+    h += '<label>Fournisseur<select id="rSup">' + opts(f.suppliers, r.supplier, '—') + '</select></label>' +
+      '<label>Date<input id="rDate" type="date" value="' + esc(r.date) + '"></label>' +
+      '<label>Note<input id="rNote" value="' + esc(r.notes) + '" placeholder="ex: bon n°…"></label>' +
+      '<button class="primary wide" id="rSave"' + (state.busy || !p ? ' disabled' : '') + '>' + (state.busy ? 'Envoi…' : 'Enregistrer') + '</button></section>';
+    return h;
+  }
+  function unitsText() {
+    var n = 0;
+    Object.keys(state.rf.q).forEach(function (k) { var v = parseInt(state.rf.q[k], 10); if (v > 0) n += v; });
+    return n ? (state.rf.mode === 'fix' ? '− ' : '+ ') + n + ' pièce(s)' : '';
+  }
+  function openForm(kind) {
+    state.form = kind; state.formErr = [];
+    if (kind === 'expense') state.ef = { type: 'Dépense', amount: '', category: '', account: '', to: '', supplier: '', product: '', date: today(), note: '' };
+    else state.rf = { mode: 'in', product: '', q: {}, supplier: '', date: today(), notes: '' };
+    render(); window.scrollTo(0, 0);
+    loadForms(!forms);
+  }
+
   /* ───────── ⚙️ Réglages ───────── */
   function settingsHtml() {
     return section('Connexion', '<label>URL du script (…/exec)<input id="sUrl" type="url" value="' + esc(cfg.url) + '" placeholder="https://script.google.com/macros/s/…/exec"></label>' +
@@ -212,8 +354,21 @@
       section('Sécurité', '<p class="muted small">Code demandé à l\'ouverture de l\'app.</p><div class="btns"><button id="sPin">' + (localStorage.getItem(LS.pin) ? 'Changer le code' : 'Créer un code') + '</button>' +
         (localStorage.getItem(LS.pin) ? '<button id="sPinOff">Enlever le code</button>' : '') + '</div>' +
         '<div class="btns"><button id="sWipe" class="danger">Effacer les données de ce téléphone</button></div>') +
+      outboxHtml() +
       section('Démo', '<label class="check"><input type="checkbox" id="sDemo"' + (cfg.demo ? ' checked' : '') + '> Mode démo (chiffres inventés, pour essayer)</label>') +
       '<p class="muted center small">Flonce Manager v' + VERSION + '</p>';
+  }
+
+  function outboxHtml() {
+    var ob = outbox(), sent = load(LS.sent) || [];
+    var h = ob.length ? section('⏳ En attente (' + ob.length + ')', '<div class="list">' + ob.map(function (x) {
+      return '<div class="row"><div>' + esc(x.label) + '<div class="muted">' + esc(F.when(x.at)) + (x.errors ? '</div><div class="bad small">⚠ ' + x.errors.map(esc).join(' · ') : '') + '</div></div>' +
+        '<button class="link" data-drop="' + esc(x.opId) + '">✕</button></div>';
+    }).join('') + '</div><div class="btns"><button id="obSend">Envoyer maintenant</button></div>') : '';
+    if (sent.length) h += section('Envoyé depuis ce téléphone', '<div class="list">' + sent.map(function (x) {
+      return '<div class="row"><div>' + esc(x.label) + '<div class="muted">' + esc(F.when(x.at)) + '</div></div><span class="good">✔</span></div>';
+    }).join('') + '</div>');
+    return h;
   }
 
   /* ───────── events ───────── */
@@ -221,6 +376,33 @@
     document.querySelectorAll('[data-go]').forEach(function (b) { b.onclick = function () { if (b.dataset.go) { state.tab = b.dataset.go; render(); window.scrollTo(0, 0); } }; });
     document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { state.period = b.dataset.period; render(); }; });
     document.querySelectorAll('[data-prod]').forEach(function (b) { b.onclick = function () { state.product = b.dataset.prod; render(); window.scrollTo(0, 0); }; });
+    if ($('newExpense')) $('newExpense').onclick = function () { openForm('expense'); };
+    if ($('newReceive')) $('newReceive').onclick = function () { openForm('receive'); };
+    if ($('fClose')) $('fClose').onclick = function () { state.form = ''; state.formErr = []; render(); };
+    document.querySelectorAll('[data-etype]').forEach(function (b) { b.onclick = function () { state.ef.type = b.dataset.etype; state.ef.category = ''; render(); }; });
+    var ev = function (id, key, rerender) { var el = $(id); if (!el) return; el[el.tagName === 'SELECT' ? 'onchange' : 'oninput'] = function () { state.ef[key] = el.value; if (rerender) render(); }; };
+    ev('eAmount', 'amount'); ev('eCat', 'category', true); ev('eAcc', 'account'); ev('eTo', 'to'); ev('eSup', 'supplier'); ev('eProd', 'product'); ev('eDate', 'date'); ev('eNote', 'note');
+    if ($('eSave')) $('eSave').onclick = function () {
+      var e = state.ef, amt = Number(String(e.amount).replace(/\s/g, '').replace(',', '.'));
+      var errs = [];
+      if (!(amt > 0)) errs.push('Montant > 0'); if (!e.category) errs.push('Choisir la catégorie'); if (!e.account) errs.push('Choisir le compte');
+      if (errs.length) { state.formErr = errs; render(); return; }
+      submit('expense', { type: e.type, amount: e.amount, category: e.category, account: e.account, to: e.to, supplier: e.supplier, product: e.product, date: e.date, note: e.note },
+        e.type + ' ' + F.money(amt) + ' · ' + e.category);
+    };
+    document.querySelectorAll('[data-rmode]').forEach(function (b) { b.onclick = function () { state.rf.mode = b.dataset.rmode; render(); }; });
+    var rv = function (id, key, rerender) { var el = $(id); if (!el) return; el[el.tagName === 'SELECT' ? 'onchange' : 'oninput'] = function () { state.rf[key] = el.value; if (rerender) { if (key === 'product') state.rf.q = {}; render(); } }; };
+    rv('rProd', 'product', true); rv('rSup', 'supplier'); rv('rDate', 'date'); rv('rNote', 'notes');
+    document.querySelectorAll('input.q').forEach(function (el) { el.oninput = function () { state.rf.q[el.dataset.k] = el.value.replace(/[^0-9]/g, ''); if (el.value !== state.rf.q[el.dataset.k]) el.value = state.rf.q[el.dataset.k]; $('rUnits').textContent = unitsText(); }; });
+    if ($('rSave')) $('rSave').onclick = function () {
+      var r = state.rf, sign = r.mode === 'fix' ? -1 : 1, cells = [], n = 0;
+      Object.keys(r.q).forEach(function (k) { var v = parseInt(r.q[k], 10); if (v > 0) { var sc = k.split('|'); cells.push({ size: sc[0], color: sc[1], qty: sign * v }); n += v; } });
+      if (!n) { state.formErr = ['Entrez au moins une quantité']; render(); return; }
+      submit('receive', { product: r.product, supplier: r.supplier, date: r.date, notes: r.notes, cells: cells },
+        (r.mode === 'fix' ? 'Correction −' : 'Réception +') + n + ' · ' + r.product);
+    };
+    document.querySelectorAll('[data-drop]').forEach(function (b) { b.onclick = function () { if (confirm('Supprimer cette opération (pas encore envoyée) ?')) { setOutbox(outbox().filter(function (x) { return x.opId !== b.dataset.drop; })); render(); } }; });
+    if ($('obSend')) $('obSend').onclick = function () { setOutbox(outbox().map(function (x) { delete x.errors; return x; })); flush(); };
     var q = $('q');
     if (q) q.oninput = function () { state.q = q.value; state.product = ''; var pos = q.selectionStart; render(); var n = $('q'); n.focus(); n.setSelectionRange(pos, pos); };
     if ($('backList')) $('backList').onclick = function () { state.product = ''; render(); };
@@ -264,14 +446,14 @@
 
   function start() {
     render();
-    if (cfg.url || cfg.demo) refresh(false);
+    if (cfg.url || cfg.demo) { refresh(false); flush(); }
     var hiddenAt = 0;
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { hiddenAt = Date.now(); return; }
       if (localStorage.getItem(LS.pin) && Date.now() - hiddenAt > 5 * 60000) { lock(function () { render(); refresh(false); }); return; }
       if (snap && Date.now() - new Date(snap.at).getTime() > 60000) refresh(false);
     });
-    window.addEventListener('online', function () { refresh(false); });
+    window.addEventListener('online', function () { flush(); refresh(false); });
   }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { });
   lock(start);

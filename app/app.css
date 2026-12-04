@@ -74,3 +74,11 @@ button.danger { color: var(--bad); }
 #toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%) translateY(20px); background: var(--ink); color: #fff; padding: 9px 16px; border-radius: 12px;
   opacity: 0; transition: .2s; pointer-events: none; font-size: 14px; z-index: 9; max-width: 90%; }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+button.wide { width: 100%; padding: 13px; border-radius: 12px; font-weight: 700; border: 1px solid var(--pri); margin: 4px 0 2px; }
+button.wide:disabled { opacity: .5; }
+.banner.obx { display: block; width: 100%; border: 0; text-align: left; margin-bottom: 8px; }
+.banner.errs { background: #fdecec; color: var(--bad); margin-bottom: 10px; }
+.fhead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; } .fhead h2 { margin: 0; }
+section.form select, section.form input:not(.q) { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; font: inherit; background: #fff; margin-top: 4px; color: var(--ink); }
+.qgrid td { padding: 3px; } .qgrid input { width: 100%; min-width: 42px; padding: 9px 2px; text-align: center; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-weight: 700; }
+.units { font-weight: 800; text-align: right; margin: 6px 2px; min-height: 1.2em; }
