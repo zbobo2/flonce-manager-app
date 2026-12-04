@@ -2,7 +2,7 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
@@ -192,7 +192,9 @@
     if (att) alerts.push(['warn', '📦 ' + att.count + ' en Attente stock (Reconfirmation)', 'stock']);
     var short = s.variants.filter(function (v) { return v.w > v.a; }).length;
     if (short) alerts.push(['bad', '📦 ' + short + ' variantes: commandes > stock', 'stock']);
-    if (k && k.cur.noCost) alerts.push(['info', 'ℹ️ ' + k.cur.noCost + ' livrées sans coût (Product Costs)', '']);
+    var pr = snap.products;
+    if (pr && pr.noCostCount) alerts.push(['info', '💲 ' + pr.noCostCount + ' produit(s) livrés sans coût — bénéfice faux', '#nocost']);
+    else if (k && k.cur.noCost) alerts.push(['info', 'ℹ️ ' + k.cur.noCost + ' livrées sans coût (Product Costs)', '']);
     var h = '';
     if (alerts.length) h += '<div class="alerts">' + alerts.map(function (a) { return '<button class="alert ' + a[0] + '" data-go="' + a[2] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>';
     h += section('Aujourd\'hui', '<div class="grid">' +
@@ -206,6 +208,23 @@
     }).join('') + '</div>';
     h += section('Chiffres', seg + '<p class="muted small">' + F.day(k.from) + ' → ' + F.day(k.to) + ' · commandes par date de commande, livraisons et retours par date du statut</p>' + kpiCards(KPI_MAIN, k) +
       '<details><summary>Détails du bénéfice</summary>' + kpiCards(KPI_MORE, k) + '</details>');
+    if (pr) h += topHtml(pr, k);
+    return h;
+  }
+
+  function topHtml(pr, k) {
+    var list = (pr.top && pr.top[state.period]) || [];
+    var h = section('🏆 Top produits', '<p class="muted small">' + F.day(k.from) + ' → ' + F.day(k.to) + ' · par CA livré · touchez pour le stock</p>' +
+      (list.length ? '<div class="list">' + list.map(function (x, i) {
+        return '<button class="row" data-stock="' + esc(x.p) + '"><span><b class="rank">' + (i + 1) + '</b> ' + esc(x.p) +
+          '<br><span class="muted">' + x.del + ' livrée(s)' + (x.fail ? ' · ' + x.fail + ' échec(s) · ' + F.pct(x.delRate) + ' livré' : '') + '</span></span>' +
+          '<span class="right"><b>' + F.money(x.rev) + '</b><br>' + (x.gross === null ? '<span class="muted warn">marge ? (coût manquant)</span>' :
+          '<span class="muted ' + (x.gross < 0 ? 'bad' : 'good') + '">marge ' + F.money(x.gross) + '</span>') + '</span></button>';
+      }).join('') + '</div>' : '<p class="muted">Aucune livraison sur la période.</p>'));
+    if (pr.noCostCount) h += '<section id="nocost"><h2>💲 Livrés sans coût (' + pr.noCostCount + ')</h2><p class="muted small">Sans coût d’achat, le bénéfice est surestimé. Ajoutez le coût dans Product Costs (ou 💲 Coûts à confirmer).</p><div class="list">' +
+      pr.noCost.map(function (x) {
+        return '<div class="row"><span>' + esc(x.p) + '<br><span class="muted">' + x.del + ' livrée(s) au total' + (x.month ? ' · ' + x.month + ' ce mois' : '') + '</span></span><b>' + F.money(x.rev) + '</b></div>';
+      }).join('') + (pr.noCostCount > pr.noCost.length ? '<p class="muted">… et ' + (pr.noCostCount - pr.noCost.length) + ' autres</p>' : '') + '</div></section>';
     return h;
   }
 
@@ -390,7 +409,11 @@
 
   /* ───────── events ───────── */
   function bind() {
-    document.querySelectorAll('[data-go]').forEach(function (b) { b.onclick = function () { if (b.dataset.go) { state.tab = b.dataset.go; render(); window.scrollTo(0, 0); } }; });
+    document.querySelectorAll('[data-go]').forEach(function (b) { b.onclick = function () {
+      var g = b.dataset.go; if (!g) return;
+      if (g.charAt(0) === '#') { var el = document.getElementById(g.slice(1)); if (el) el.scrollIntoView({ behavior: 'smooth' }); return; }
+      state.tab = g; render(); window.scrollTo(0, 0); }; });
+    document.querySelectorAll('[data-stock]').forEach(function (b) { b.onclick = function () { state.tab = 'stock'; state.q = ''; state.product = b.dataset.stock; render(); window.scrollTo(0, 0); }; });
     document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { state.period = b.dataset.period; render(); }; });
     document.querySelectorAll('[data-prod]').forEach(function (b) { b.onclick = function () { state.product = b.dataset.prod; render(); window.scrollTo(0, 0); }; });
     if ($('newExpense')) $('newExpense').onclick = function () { openForm('expense'); };

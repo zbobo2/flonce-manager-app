@@ -35,6 +35,10 @@ test('repo holds no secret: no script URL or key in app files', () => {
     assert.ok(!/[0-9a-f]{32,}/i.test(s), f + ' has something like a key');
   });
 });
+test('app scripts parse (a syntax error = blank app on the phone)', () => {
+  const fs = require('fs'), path = require('path'), vm = require('vm'), dir = path.join(__dirname, '..', 'app');
+  ['app.js', 'fmt.js', 'sw.js'].forEach((f) => { new vm.Script(fs.readFileSync(path.join(dir, f), 'utf8'), { filename: f }); });
+});
 let fail = 0;
 t.forEach(([n, f]) => { try { f(); console.log('ok  ' + n); } catch (e) { fail++; console.log('FAIL ' + n + ': ' + e.message); } });
 process.exit(fail ? 1 : 0);

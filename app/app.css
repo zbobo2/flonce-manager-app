@@ -87,3 +87,5 @@ section.form select, section.form input:not(.q) { width: 100%; padding: 11px 12p
 .act select, .act input.unit { padding: 7px 6px; border: 1px solid var(--line); border-radius: 9px; font: inherit; font-size: 13px; background: #fff; max-width: 92px; }
 .act input.unit { width: 70px; text-align: right; }
 button.ok { border: 0; background: var(--good); color: #fff; border-radius: 9px; padding: 8px 10px; font-weight: 700; white-space: nowrap; }
+.rank { display: inline-block; min-width: 20px; color: var(--acc); }
+.row .right { text-align: right; white-space: nowrap; }
