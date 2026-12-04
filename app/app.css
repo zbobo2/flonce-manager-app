@@ -89,3 +89,8 @@ section.form select, section.form input:not(.q) { width: 100%; padding: 11px 12p
 button.ok { border: 0; background: var(--good); color: #fff; border-radius: 9px; padding: 8px 10px; font-weight: 700; white-space: nowrap; }
 .rank { display: inline-block; min-width: 20px; color: var(--acc); }
 .row .right { text-align: right; white-space: nowrap; }
+.crow { display: flex; gap: 8px; } .crow input { flex: 1; } .crow button { border-radius: 12px; padding: 0 16px; font-weight: 700; border: 1px solid var(--pri); }
+.crow2 { display: flex; justify-content: space-between; align-items: center; margin: -2px 0 10px; }
+a.call { color: var(--info); font-weight: 700; text-decoration: none; font-size: 16px; }
+.chip.good { background: #e6f4ec; color: var(--good); } .chip.info { background: #eaf1fd; color: var(--info); } .chip.muted { color: var(--muted); }
+.info { color: var(--info); }

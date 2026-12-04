@@ -2,11 +2,12 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
-  var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false };
+  var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false,
+    cq: '', cbusy: false, cres: null, cerr: '' };   // client lookup: kept in memory only, never saved on the phone
   var cfg = load(LS.cfg) || { url: '', key: '', demo: false };
   var snap = load(LS.snap);
   var forms = load(LS.forms);
@@ -31,13 +32,14 @@
       if (body.action === 'ping') return { ok: true, user: 'Démo' };
       if (body.action === 'forms') return { ok: true, user: 'Démo', data: d.demoForms };
       if (WRITES.indexOf(body.action) >= 0) return { ok: true, message: 'Démo: rien n\'est écrit ✔' };
+      if (body.action === 'customer') return String(body.q || '').replace(/\D/g, '').length >= 9 || /^LG\d+$/i.test(body.q || '') ? { ok: true, data: d.demoCustomer } : { ok: false, error: 'Numéro incomplet (9 chiffres au moins)' };
       return { ok: true, user: 'Démo', data: d };
     }
     if (!cfg.url || !cfg.key) throw new Error('Réglages: collez l\'URL et votre clé.');
     body.key = cfg.key;
     var res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' });
     var j = await res.json();
-    if (WRITES.indexOf(body.action) >= 0) return j;   // the caller reads ok / errors
+    if (WRITES.indexOf(body.action) >= 0 || body.action === 'customer') return j;   // the caller reads ok / errors
     if (!j.ok) throw new Error(j.error === 'cle invalide' ? 'Clé refusée (révoquée ou mal copiée).' : (j.error || 'Erreur'));
     return j;
   }
@@ -118,8 +120,10 @@
   function renderTop() {
     var st = state.loading ? '<span class="spin">↻</span>' : state.error ? '<span class="bad">⚠</span>' : snap ? '✔ ' + esc(F.when(snap.at)) : '';
     $('top').innerHTML = '<div class="brand">Flonce <small>Manager</small></div><div class="st">' + st + '</div>' +
+      '<button class="icon" id="btnClient" title="Client" aria-label="Chercher un client">👤</button>' +
       '<button class="icon" id="btnRefresh" title="Actualiser" aria-label="Actualiser">↻</button>';
     $('btnRefresh').onclick = function () { refresh(true); };
+    $('btnClient').onclick = function () { state.form = ''; state.tab = 'client'; render(); window.scrollTo(0, 0); var i = $('cq'); if (i && !state.cres) i.focus(); };
   }
   function renderNav() {
     $('nav').innerHTML = TABS.map(function (t) {
@@ -136,6 +140,7 @@
     if (state.form === 'expense') h += expenseHtml();
     else if (state.form === 'receive') h += receiveHtml();
     else if (state.tab === 'settings') h += settingsHtml();
+    else if (state.tab === 'client') h += clientHtml();
     else if (!snap) h += '<div class="empty">' + (cfg.url || cfg.demo ? (state.loading ? 'Chargement…' : 'Pas encore de données. Touchez ↻.') : 'Bienvenue 👋<br>Allez dans ⚙️ Réglages pour coller l\'URL et votre clé.') + '</div>';
     else h += ({ home: homeHtml, money: moneyHtml, stock: stockHtml, delivery: deliveryHtml }[state.tab])();
     $('main').innerHTML = h;
@@ -160,7 +165,7 @@
   function parcels(list, more) {
     if (!list || !list.length) return '<p class="muted">Aucun ✔</p>';
     return '<div class="list">' + list.map(function (p) {
-      return '<div class="row"><div><b>' + esc(p.code || '—') + '</b> · ' + esc(p.product) + (p.size ? ' ' + esc(p.size) : '') + (p.color ? ' ' + esc(p.color) : '') +
+      return '<div class="row"><div>' + (p.code ? '<button class="link" data-client="' + esc(p.code) + '">' + esc(p.code) + '</button>' : '<b>—</b>') + ' · ' + esc(p.product) + (p.size ? ' ' + esc(p.size) : '') + (p.color ? ' ' + esc(p.color) : '') +
         '<div class="muted">' + esc(p.city) + ' · ' + esc(p.statut) + '</div></div><div class="days ' + (p.days > 7 ? 'bad' : '') + '">' + (p.days === null ? '' : p.days + ' j') + '</div></div>';
     }).join('') + (more > list.length ? '<p class="muted center">+ ' + (more - list.length) + ' autres dans la feuille</p>' : '') + '</div>';
   }
@@ -226,6 +231,42 @@
         return '<div class="row"><span>' + esc(x.p) + '<br><span class="muted">' + x.del + ' livrée(s) au total' + (x.month ? ' · ' + x.month + ' ce mois' : '') + '</span></span><b>' + F.money(x.rev) + '</b></div>';
       }).join('') + (pr.noCostCount > pr.noCost.length ? '<p class="muted">… et ' + (pr.noCostCount - pr.noCost.length) + ' autres</p>' : '') + '</div></section>';
     return h;
+  }
+
+  /* ───────── 👤 Client ───────── */
+  var STATUS_CLS = { VIP: 'good', Returning: 'info', 'One-Time': '', New: 'muted' };
+  function clientHtml() {
+    var h = '<section class="form"><h2>👤 Chercher un client</h2><form id="cform" class="crow"><input id="cq" type="search" inputmode="text" autocomplete="off" placeholder="06… ou code LG…" value="' + esc(state.cq) + '">' +
+      '<button class="primary" type="submit"' + (state.cbusy ? ' disabled' : '') + '>' + (state.cbusy ? '<span class="spin">↻</span>' : 'Chercher') + '</button></form>' +
+      '<p class="muted small">Numéro (n\'importe quel format) ou code commande. Les 90 derniers jours en détail, le total depuis la Customer Database.</p></section>';
+    if (state.cerr) h += '<div class="banner errs">' + esc(state.cerr) + '</div>';
+    var c = state.cres;
+    if (!c) return h;
+    var r = c.recent;
+    h += '<section><h2><span>' + esc(c.name || 'Client') + '</span><span class="chip ' + (STATUS_CLS[c.status] || '') + '">' + esc(c.status) + '</span></h2>' +
+      '<div class="crow2"><a class="call" href="tel:' + esc(c.phone) + '">📞 ' + esc(c.phone) + '</a>' + (c.city ? '<span class="muted">' + esc(c.city) + '</span>' : '') + '</div>' +
+      '<div class="grid">' + card('Commandes', F.int(c.all.orders), 'depuis le début') + card('Livrées', F.int(c.all.delivered), 'depuis le début', c.all.delivered ? 'pos' : '') +
+      card('Échecs (90 j)', F.int(r.failed), r.failed ? 'retours / refus' : '', r.failed ? 'neg' : '') + card('En cours', F.int(r.open), 'à envoyer ou en livraison') +
+      card('Annulées (90 j)', F.int(r.cancelled)) + card('CA livré (90 j)', F.money(r.revenue)) + '</div></section>';
+    h += section('Commandes (90 j)', c.list.length ? '<div class="list">' + c.list.map(function (o) {
+      var st = o.statut || (o.conf === 'Confirmed' ? 'À envoyer' : o.conf || 'À confirmer');
+      var cls = o.statut === 'Delivered' ? 'good' : /Retour|Refus|Annul|Pending/.test(o.statut) || o.conf === 'Cancelled' ? 'bad' : 'warn';
+      return '<div class="row"><div><b>' + esc(o.product) + '</b>' + (o.size ? ' ' + esc(o.size) : '') + (o.color ? ' ' + esc(o.color) : '') +
+        '<div class="muted">' + F.day(o.date) + (o.code ? ' · ' + esc(o.code) : '') + (o.change ? ' · ' + esc(o.change) : '') + '</div></div>' +
+        '<div class="right"><b>' + F.money(o.price) + '</b><br><span class="small ' + cls + '">' + esc(st) + (o.days !== null && o.days !== undefined ? ' · ' + o.days + ' j' : '') + '</span></div></div>';
+    }).join('') + '</div>' : '<p class="muted">Aucune commande sur 90 jours.</p>');
+    return h;
+  }
+  async function lookup(q) {
+    q = String(q || '').trim();
+    state.cq = q; state.cerr = ''; state.cres = null;
+    if (!q) { render(); return; }
+    state.cbusy = true; render();
+    try {
+      var j = await api({ action: 'customer', q: q });
+      if (j.ok) state.cres = j.data; else state.cerr = j.error || 'Erreur';
+    } catch (e) { state.cerr = navigator.onLine === false ? 'Hors ligne — la recherche client a besoin d\'internet.' : (e.message || String(e)); }
+    state.cbusy = false; render();
   }
 
   /* ───────── 💰 Argent ───────── */
@@ -413,6 +454,8 @@
       var g = b.dataset.go; if (!g) return;
       if (g.charAt(0) === '#') { var el = document.getElementById(g.slice(1)); if (el) el.scrollIntoView({ behavior: 'smooth' }); return; }
       state.tab = g; render(); window.scrollTo(0, 0); }; });
+    document.querySelectorAll('[data-client]').forEach(function (b) { b.onclick = function () { state.tab = 'client'; window.scrollTo(0, 0); lookup(b.dataset.client); }; });
+    if ($('cform')) $('cform').onsubmit = function (e) { e.preventDefault(); lookup($('cq').value); };
     document.querySelectorAll('[data-stock]').forEach(function (b) { b.onclick = function () { state.tab = 'stock'; state.q = ''; state.product = b.dataset.stock; render(); window.scrollTo(0, 0); }; });
     document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { state.period = b.dataset.period; render(); }; });
     document.querySelectorAll('[data-prod]').forEach(function (b) { b.onclick = function () { state.product = b.dataset.prod; render(); window.scrollTo(0, 0); }; });
