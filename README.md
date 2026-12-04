@@ -11,3 +11,13 @@ the phone so the app opens offline. A PIN can lock the app.
 
 Deploy: push to `main`, GitHub Actions publishes `app/` to GitHub Pages. Bump `VERSION` in `app/app.js` and `CACHE`
 in `app/sw.js` on each release.
+
+## Release
+
+```
+node tools/release.js "what changed"        # patch bump; minor / major / x.y.z also work
+node tools/release.js --dry-run            # checks only
+node tools/release.js --fix-eol            # remove an added BOM
+```
+
+Runs the tests, bumps VERSION (app/app.js) and CACHE (app/sw.js) together, commits, pushes, and waits until GitHub Pages serves the new version.

@@ -1,0 +1,10 @@
+{
+  "appJs": "app/app.js",
+  "swJs": "app/sw.js",
+  "cachePrefix": "flonce-manager-v",
+  "tests": ["node tests/fmt.test.js"],
+  "commitPaths": ["app", "tests", "tools", "docs"],
+  "commitTrailer": "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+  "liveAppJs": "https://zbobo2.github.io/flonce-manager-app/app.js",
+  "pollMinutes": 8
+}
