@@ -1,5 +1,5 @@
 /* Offline cache of the INTERFACE only (never the data answers: they are POST and cross-origin). Bump CACHE on each release. */
-var CACHE = 'flonce-manager-v1.4.0';
+var CACHE = 'flonce-manager-v1.5.0';
 var FILES = ['./', './index.html', './app.css', './fmt.js', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));

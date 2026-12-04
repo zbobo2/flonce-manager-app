@@ -2,7 +2,7 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.4.0';
+  var VERSION = '1.5.0';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
@@ -200,7 +200,7 @@
     var pr = snap.products;
     if (pr && pr.noCostCount) alerts.push(['info', '💲 ' + pr.noCostCount + ' produit(s) livrés sans coût — bénéfice faux', '#nocost']);
     else if (k && k.cur.noCost) alerts.push(['info', 'ℹ️ ' + k.cur.noCost + ' livrées sans coût (Product Costs)', '']);
-    var h = '';
+    var h = healthHtml(snap.health);
     if (alerts.length) h += '<div class="alerts">' + alerts.map(function (a) { return '<button class="alert ' + a[0] + '" data-go="' + a[2] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>';
     h += section('Aujourd\'hui', '<div class="grid">' +
       card('Nouvelles', F.int(t.newOrders)) + card('Confirmées', F.int(t.confirmedToday)) +
@@ -231,6 +231,16 @@
         return '<div class="row"><span>' + esc(x.p) + '<br><span class="muted">' + x.del + ' livrée(s) au total' + (x.month ? ' · ' + x.month + ' ce mois' : '') + '</span></span><b>' + F.money(x.rev) + '</b></div>';
       }).join('') + (pr.noCostCount > pr.noCost.length ? '<p class="muted">… et ' + (pr.noCostCount - pr.noCost.length) + ' autres</p>' : '') + '</div></section>';
     return h;
+  }
+
+  // one line when all is fine; the problems (sync late / OFF, import stuck, errors) as a block otherwise
+  function healthHtml(hl) {
+    if (!hl || !hl.items) return '';
+    var ICON = { ok: '🟢', warn: '🟠', bad: '🔴' };
+    if (hl.level === 'ok') return '<div class="health ok">🟢 Système OK · ' + esc(hl.items.map(function (i) { return i.text; }).join(' · ')) + '</div>';
+    return '<div class="health ' + hl.level + '">' + hl.items.filter(function (i) { return i.level !== 'ok'; }).map(function (i) {
+      return '<div>' + ICON[i.level] + ' ' + esc(i.text) + '</div>';
+    }).join('') + hl.items.filter(function (i) { return i.level === 'ok'; }).map(function (i) { return '<div class="muted">🟢 ' + esc(i.text) + '</div>'; }).join('') + '</div>';
   }
 
   /* ───────── 👤 Client ───────── */

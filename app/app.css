@@ -94,3 +94,6 @@ button.ok { border: 0; background: var(--good); color: #fff; border-radius: 9px;
 a.call { color: var(--info); font-weight: 700; text-decoration: none; font-size: 16px; }
 .chip.good { background: #e6f4ec; color: var(--good); } .chip.info { background: #eaf1fd; color: var(--info); } .chip.muted { color: var(--muted); }
 .info { color: var(--info); }
+.health { border-radius: 12px; padding: 9px 12px; font-size: 13px; font-weight: 600; margin-bottom: 8px; display: flex; flex-direction: column; gap: 3px; }
+.health.ok { background: #e6f4ec; color: var(--good); font-weight: 500; font-size: 12px; }
+.health.warn { background: #fdf1e5; color: #a35a12; } .health.bad { background: #fdecec; color: var(--bad); }
