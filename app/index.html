@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#1f2933">
+  <meta name="theme-color" content="#1d232b" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0e11" media="(prefers-color-scheme: dark)">
   <meta name="robots" content="noindex,nofollow">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -15,7 +16,9 @@
 </head>
 <body>
   <header id="top"></header>
-  <main id="main"><p class="empty">Chargement…</p></main>
+  <div id="loadbar"></div>
+  <div id="ptr">↻</div>
+  <main id="main"><section><div class="sk l"></div><div class="grid"><div class="sk c"></div><div class="sk c"></div><div class="sk c"></div><div class="sk c"></div></div></section></main>
   <nav id="nav"></nav>
   <div id="toast"></div>
   <script src="fmt.js"></script>

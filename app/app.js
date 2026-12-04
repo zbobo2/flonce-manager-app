@@ -2,12 +2,12 @@
  * ⚙️ on each phone, never in this repo). The last answer is kept on the phone so the app opens instantly offline. */
 (function () {
   'use strict';
-  var VERSION = '1.6.0';
+  var VERSION = '1.7.0';
   var F = window.Fmt, esc = F.esc;
   var WRITES = ['expense', 'receive', 'invoice', 'cost'];
   var LS = { cfg: 'fm_cfg', snap: 'fm_snap', pin: 'fm_pin', forms: 'fm_forms', outbox: 'fm_outbox', sent: 'fm_sent' };
   var state = { tab: 'home', period: 'today', q: '', product: '', loading: false, error: '', unlocked: false, user: '', form: '', ef: null, rf: null, formErr: [], busy: false,
-    cq: '', cbusy: false, cres: null, cerr: '' };   // client lookup: kept in memory only, never saved on the phone
+    cq: '', cbusy: false, cres: null, cerr: '', anim: true, lastTab: '', sel: -1 };   // client lookup: kept in memory only, never saved on the phone
   var cfg = load(LS.cfg) || { url: '', key: '', demo: false };
   var snap = load(LS.snap);
   var forms = load(LS.forms);
@@ -45,10 +45,11 @@
   }
   async function refresh(fresh) {
     if (state.loading) return;
+    var first = !snap;
     state.loading = true; state.error = ''; renderTop();
     try {
       var j = await api({ action: 'snapshot', fresh: !!fresh });
-      snap = j.data; state.user = j.user; save(LS.snap, snap);
+      snap = j.data; state.user = j.user; save(LS.snap, snap); state.anim = first || !!fresh;   // background refreshes do not replay the animation
     } catch (e) {
       state.error = navigator.onLine === false ? 'Hors ligne — dernières données affichées.' : (e.message || String(e));
     }
@@ -119,7 +120,8 @@
   var TABS = [['home', '🏠', 'Aujourd\'hui'], ['money', '💰', 'Argent'], ['stock', '📦', 'Stock'], ['delivery', '🚚', 'Livraison'], ['settings', '⚙️', 'Réglages']];
   function renderTop() {
     var st = state.loading ? '<span class="spin">↻</span>' : state.error ? '<span class="bad">⚠</span>' : snap ? '✔ ' + esc(F.when(snap.at)) : '';
-    $('top').innerHTML = '<div class="brand">Flonce <small>Manager</small></div><div class="st">' + st + '</div>' +
+    var lb = $('loadbar'); if (lb) lb.className = state.loading ? 'on' : '';
+    $('top').innerHTML = '<div class="brand">Flonce<span class="dot"></span> <small>Manager</small></div><div class="st">' + st + '</div>' +
       '<button class="icon" id="btnClient" title="Client" aria-label="Chercher un client">👤</button>' +
       '<button class="icon" id="btnRefresh" title="Actualiser" aria-label="Actualiser">↻</button>';
     $('btnRefresh').onclick = function () { refresh(true); };
@@ -129,7 +131,7 @@
     $('nav').innerHTML = TABS.map(function (t) {
       return '<button data-tab="' + t[0] + '" class="' + (state.tab === t[0] ? 'on' : '') + '"><span>' + t[1] + '</span>' + t[2] + '</button>';
     }).join('');
-    $('nav').querySelectorAll('button').forEach(function (b) { b.onclick = function () { state.tab = b.dataset.tab; render(); window.scrollTo(0, 0); }; });
+    $('nav').querySelectorAll('button').forEach(function (b) { b.onclick = function () { buzz(); state.tab = b.dataset.tab; render(); window.scrollTo(0, 0); }; });
   }
   function render() {
     renderTop(); renderNav();
@@ -141,15 +143,87 @@
     else if (state.form === 'receive') h += receiveHtml();
     else if (state.tab === 'settings') h += settingsHtml();
     else if (state.tab === 'client') h += clientHtml();
-    else if (!snap) h += '<div class="empty">' + (cfg.url || cfg.demo ? (state.loading ? 'Chargement…' : 'Pas encore de données. Touchez ↻.') : 'Bienvenue 👋<br>Allez dans ⚙️ Réglages pour coller l\'URL et votre clé.') + '</div>';
+    else if (!snap && state.loading) h += skeleton();
+    else if (!snap) h += '<div class="empty">' + (cfg.url || cfg.demo ? 'Pas encore de données. Touchez ↻ ou tirez vers le bas.' : 'Bienvenue 👋<br>Allez dans ⚙️ Réglages pour coller l\'URL et votre clé.') + '</div>';
     else h += ({ home: homeHtml, money: moneyHtml, stock: stockHtml, delivery: deliveryHtml }[state.tab])();
-    $('main').innerHTML = h;
+    var m = $('main'), screen = state.form || state.tab;
+    if (screen !== state.lastTab) { state.lastTab = screen; state.anim = true; }
+    m.innerHTML = h;
+    if (state.anim && !reduced) { m.classList.remove('enter'); void m.offsetWidth; m.classList.add('enter'); countUp(m); }
+    state.anim = false;
     bind();
   }
 
   /* ───────── helpers ───────── */
-  function card(label, value, sub, cls) {
-    return '<div class="card ' + (cls || '') + '"><div class="lbl">' + label + '</div><div class="val">' + value + '</div>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div>';
+  // raw = [kind, number] lets the value count up; extra = HTML under the sub line (sparkline)
+  function card(label, value, sub, cls, raw, extra) {
+    var data = raw && typeof raw[1] === 'number' && isFinite(raw[1]) ? ' data-k="' + raw[0] + '" data-v="' + raw[1] + '"' : '';
+    return '<div class="card ' + (cls || '') + '"><div class="lbl">' + label + '</div><div class="val"' + data + '>' + value + '</div>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + (extra || '') + '</div>';
+  }
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function buzz() { try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { } }
+  // numbers roll up from 0 (0.7 s, ease-out) on a new screen / new data / period change
+  function countUp(root) {
+    var els = root.querySelectorAll('.val[data-v]');
+    if (!els.length) return;
+    var t0 = performance.now(), D = 700;
+    function step(t) {
+      var p = Math.min(1, (t - t0) / D), e = 1 - Math.pow(1 - p, 3);
+      els.forEach(function (el) {
+        var v = parseFloat(el.dataset.v), k = el.dataset.k;
+        el.textContent = F.value(k, p < 1 ? (k === 'pct' || k === 'x' ? v * e : Math.round(v * e)) : v);
+      });
+      if (p < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+  function skeleton() {
+    var c = '<div class="grid">' + '<div class="sk c"></div>'.repeat(4) + '</div>';
+    return '<section><div class="sk l"></div>' + c + '</section><section><div class="sk l"></div>' + c + '</section>';
+  }
+  // tiny line of the last n values (no axis), inside a KPI card
+  function spark(vals) {
+    if (!vals || vals.length < 2) return '';
+    var max = Math.max.apply(null, vals), min = Math.min.apply(null, vals), W = 100, H = 26, r = max - min || 1;
+    var pts = vals.map(function (v, i) { return (i * W / (vals.length - 1)).toFixed(1) + ',' + (H - 2 - (v - min) / r * (H - 4)).toFixed(1); });
+    return '<svg class="spark" viewBox="0 0 100 26" preserveAspectRatio="none"><path d="M' + pts.join(' L') + '" vector-effect="non-scaling-stroke"/></svg>';
+  }
+  // 30-day chart: bars = orders (light) with delivered inside (accent), line = delivered revenue. Tap / slide = the day's figures.
+  function trendHtml(se) {
+    if (!se || !se.days || !se.days.length) return '';
+    var n = se.days.length, W = 300, H = 130, bw = W / n, maxO = Math.max(1, Math.max.apply(null, se.orders)), maxR = Math.max(1, Math.max.apply(null, se.revenue));
+    var g = '';
+    for (var i = 0; i < n; i++) {
+      var x = i * bw + bw * .15, w = bw * .7, ho = se.orders[i] / maxO * (H - 14), hd = Math.min(se.delivered[i] / maxO * (H - 14), ho || se.delivered[i] / maxO * (H - 14));
+      g += '<g data-i="' + i + '"' + (i === state.sel ? ' class="sel"' : '') + '><rect class="b col" x="' + x.toFixed(1) + '" y="' + (H - ho).toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + ho.toFixed(1) + '" rx="2" style="animation-delay:' + (i * 12) + 'ms"/>' +
+        '<rect class="d col" x="' + x.toFixed(1) + '" y="' + (H - hd).toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + hd.toFixed(1) + '" rx="2" style="animation-delay:' + (i * 12 + 80) + 'ms"/></g>';
+    }
+    var avg = se.revenue.map(function (v, i) { var a = se.revenue.slice(Math.max(0, i - 2), i + 1); return a.reduce(function (t, x) { return t + x; }, 0) / a.length; });
+    maxR = Math.max(1, Math.max.apply(null, avg));
+    var line = avg.map(function (v, i) { return ((i + .5) * bw).toFixed(1) + ',' + (H - 4 - v / maxR * (H - 18)).toFixed(1); }).join(' L');
+    var axis = '<text class="axis" x="0" y="' + (H + 12) + '">' + F.day(se.days[0]) + '</text><text class="axis" x="' + (W / 2) + '" y="' + (H + 12) + '" text-anchor="middle">' + F.day(se.days[Math.floor(n / 2)]) + '</text>' +
+      '<text class="axis" x="' + W + '" y="' + (H + 12) + '" text-anchor="end">' + F.day(se.days[n - 1]) + '</text>';
+    var tot = function (a) { return a.reduce(function (s, v) { return s + v; }, 0); };
+    return section('📈 30 derniers jours', '<div class="legend"><span><i style="background:var(--chip)"></i>Commandes</span><span><i style="background:var(--acc)"></i>Livrées</span>' +
+      '<span><i style="background:var(--info)"></i>CA livré (moy. 3 j)</span></div><div class="chart"><svg id="trend" viewBox="0 0 ' + W + ' ' + (H + 14) + '" preserveAspectRatio="none">' + g +
+      '<path class="ln" d="M' + line + '"/>' + axis + '</svg></div><div class="readout" id="readout">' + readout(se, state.sel) + '</div>' +
+      '<p class="muted small">30 jours: ' + F.int(tot(se.orders)) + ' commandes · ' + F.int(tot(se.delivered)) + ' livrées · ' + F.money(tot(se.revenue)) + '</p>');
+  }
+  function readout(se, i) {
+    if (i < 0 || i >= se.days.length) return '<span class="muted">Touchez une barre pour voir le jour</span>';
+    return F.day(se.days[i]) + ' · ' + F.int(se.orders[i]) + ' commandes · ' + F.int(se.delivered[i]) + ' livrées · ' + F.money(se.revenue[i]);
+  }
+  function bindTrend() {
+    var svg = $('trend'); if (!svg || !snap.series) return;
+    var pick = function (ev) {
+      var t = ev.touches ? ev.touches[0] : ev, r = svg.getBoundingClientRect(), n = snap.series.days.length;
+      var i = Math.max(0, Math.min(n - 1, Math.floor((t.clientX - r.left) / r.width * n)));
+      if (i === state.sel) return;
+      state.sel = i; buzz();
+      svg.querySelectorAll('g[data-i]').forEach(function (g) { g.classList.toggle('sel', +g.dataset.i === i); });
+      $('readout').innerHTML = readout(snap.series, i);
+    };
+    svg.addEventListener('click', pick); svg.addEventListener('touchmove', pick, { passive: true }); svg.addEventListener('touchstart', pick, { passive: true });
   }
   function chips(list) {
     if (!list || !list.length) return '<p class="muted">—</p>';
@@ -182,10 +256,12 @@
     ['other', 'Autres dépenses', 'mad', null], ['aov', 'Panier moyen', 'mad', true], ['margin', 'Marge nette', 'pct', true],
     ['failed', 'Retours / refus', 'int', false], ['collected', 'COD encaissé', 'mad', true]
   ];
+  var SPARK = { orders: 'orders', delivered: 'delivered', revenue: 'revenue' };   // KPI -> series used for its sparkline
   function kpiCards(defs, k) {
     return '<div class="grid">' + defs.map(function (d) {
       var dl = F.delta(d[2], k.cur[d[0]], k.prev[d[0]], d[3]);
-      return card(d[1], F.value(d[2], k.cur[d[0]]), dl.text ? '<span class="' + dl.cls + '">' + dl.text + '</span> vs avant' : '', d[0] === 'net' ? (k.cur.net < 0 ? 'neg' : 'pos') : '');
+      var se = snap.series, sp = se && SPARK[d[0]] ? spark(se[SPARK[d[0]]].slice(state.period === 'month' ? 0 : -14)) : '';
+      return card(d[1], F.value(d[2], k.cur[d[0]]), dl.text ? '<span class="' + dl.cls + '">' + dl.text + '</span> vs avant' : '', d[0] === 'net' ? (k.cur.net < 0 ? 'neg' : 'pos') : '', [d[2], k.cur[d[0]]], sp);
     }).join('') + '</div>';
   }
   function homeHtml() {
@@ -205,11 +281,12 @@
     var h = healthHtml(snap.health);
     if (alerts.length) h += '<div class="alerts">' + alerts.map(function (a) { return '<button class="alert ' + a[0] + '" data-go="' + a[2] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>';
     h += section('Aujourd\'hui', '<div class="grid">' +
-      card('Nouvelles', F.int(t.newOrders)) + card('Confirmées', F.int(t.confirmedToday)) +
-      card('À expédier', F.int(t.toShip), 'confirmées, pas envoyées') + card('Envoyées', F.int(t.sentToday)) +
-      card('Livrées', F.int(t.deliveredToday)) + card('CA livré', F.money(t.revenueToday)) + '</div>' +
+      card('Nouvelles', F.int(t.newOrders), '', '', ['int', t.newOrders]) + card('Confirmées', F.int(t.confirmedToday), '', '', ['int', t.confirmedToday]) +
+      card('À expédier', F.int(t.toShip), 'confirmées, pas envoyées', '', ['int', t.toShip]) + card('Envoyées', F.int(t.sentToday), '', '', ['int', t.sentToday]) +
+      card('Livrées', F.int(t.deliveredToday), '', '', ['int', t.deliveredToday]) + card('CA livré', F.money(t.revenueToday), '', '', ['mad', t.revenueToday]) + '</div>' +
       '<h3>Confirmation des commandes du jour</h3>' + chips(t.confToday) +
       (t.reconf ? '<h3>Reconfirmation</h3>' + chips(t.reconf) : ''));
+    h += trendHtml(snap.series);
     var seg = '<div class="seg">' + [['today', 'Jour'], ['week', '7 jours'], ['month', 'Mois']].map(function (p) {
       return '<button data-period="' + p[0] + '" class="' + (state.period === p[0] ? 'on' : '') + '">' + p[1] + '</button>';
     }).join('') + '</div>';
@@ -239,7 +316,7 @@
   function healthHtml(hl) {
     if (!hl || !hl.items) return '';
     var ICON = { ok: '🟢', warn: '🟠', bad: '🔴' };
-    if (hl.level === 'ok') return '<div class="health ok">🟢 Système OK · ' + esc(hl.items.map(function (i) { return i.text; }).join(' · ')) + '</div>';
+    if (hl.level === 'ok') return '<div class="health ok"><span class="pulse"></span>Système OK · ' + esc(hl.items.map(function (i) { return i.text; }).join(' · ')) + '</div>';
     return '<div class="health ' + hl.level + '">' + hl.items.filter(function (i) { return i.level !== 'ok'; }).map(function (i) {
       return '<div>' + ICON[i.level] + ' ' + esc(i.text) + '</div>';
     }).join('') + hl.items.filter(function (i) { return i.level === 'ok'; }).map(function (i) { return '<div class="muted">🟢 ' + esc(i.text) + '</div>'; }).join('') + '</div>';
@@ -284,7 +361,7 @@
   /* ───────── 💰 Argent ───────── */
   function moneyHtml() {
     var m = snap.money, sn = m.snap || {};
-    var h = '<button class="primary wide" id="newExpense">＋ Dépense / Revenu / Transfert</button>' + section('Comptes', '<div class="total">' + F.money(m.total) + '</div>' + '<div class="list">' + m.accounts.map(function (a) {
+    var h = '<button class="primary wide" id="newExpense">＋ Dépense / Revenu / Transfert</button>' + section('Comptes', '<div class="total"><span class="val" data-k="mad" data-v="' + m.total + '">' + F.money(m.total) + '</span></div>' + '<div class="list">' + m.accounts.map(function (a) {
       return '<div class="row"><div>' + esc(a.name) + '</div><b class="' + (a.balance < 0 ? 'bad' : '') + '">' + F.money(a.balance) + '</b></div>';
     }).join('') + '</div>');
     h += section('À recevoir / à payer', '<div class="grid">' +
@@ -486,7 +563,8 @@
     document.querySelectorAll('[data-client]').forEach(function (b) { b.onclick = function () { state.tab = 'client'; window.scrollTo(0, 0); lookup(b.dataset.client); }; });
     if ($('cform')) $('cform').onsubmit = function (e) { e.preventDefault(); lookup($('cq').value); };
     document.querySelectorAll('[data-stock]').forEach(function (b) { b.onclick = function () { state.tab = 'stock'; state.q = ''; state.product = b.dataset.stock; render(); window.scrollTo(0, 0); }; });
-    document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { state.period = b.dataset.period; render(); }; });
+    document.querySelectorAll('[data-period]').forEach(function (b) { b.onclick = function () { buzz(); state.period = b.dataset.period; state.anim = true; var y = window.scrollY; render(); window.scrollTo(0, y); }; });
+    bindTrend();
     document.querySelectorAll('[data-prod]').forEach(function (b) { b.onclick = function () { state.product = b.dataset.prod; render(); window.scrollTo(0, 0); }; });
     if ($('newExpense')) $('newExpense').onclick = function () { openForm('expense'); };
     if ($('newReceive')) $('newReceive').onclick = function () { openForm('receive'); };
@@ -581,6 +659,25 @@
     });
     window.addEventListener('online', function () { flush(); refresh(false); });
   }
+  // pull down from the top of the page = ↻ (touch only)
+  (function () {
+    var y0 = null, dy = 0, ptr = $('ptr'), LIM = 70;
+    if (!ptr) return;
+    window.addEventListener('touchstart', function (e) { y0 = window.scrollY <= 0 && !state.form ? e.touches[0].clientY : null; dy = 0; ptr.classList.remove('go'); }, { passive: true });
+    window.addEventListener('touchmove', function (e) {
+      if (y0 === null) return;
+      dy = Math.max(0, e.touches[0].clientY - y0);
+      var d = Math.min(dy * .5, LIM + 10);
+      ptr.style.opacity = Math.min(1, d / LIM); ptr.style.transform = 'translateY(' + (d - 60) + 'px) rotate(' + (d * 4) + 'deg)';
+    }, { passive: true });
+    window.addEventListener('touchend', function () {
+      if (y0 === null) return;
+      ptr.classList.add('go');
+      if (dy * .5 >= LIM && (cfg.url || cfg.demo)) { buzz(); ptr.style.transform = 'translateY(10px)'; ptr.innerHTML = '<span class="spin">↻</span>'; refresh(true).then(function () { ptr.style.transform = ''; ptr.style.opacity = 0; ptr.innerHTML = '↻'; }); }
+      else { ptr.style.transform = ''; ptr.style.opacity = 0; }
+      y0 = null;
+    });
+  })();
   if ('serviceWorker' in navigator) {
     var hadSw = !!navigator.serviceWorker.controller, reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', function () { if (hadSw && !reloaded && !state.form) { reloaded = true; location.reload(); } });
